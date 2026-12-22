@@ -10,7 +10,6 @@ class DemicApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         PDFBoxResourceLoader.init(applicationContext)
-        val prefs = ReaderPreferencesRepository(applicationContext).load()
-        AppLocaleManager.apply(prefs.languagePreference)
+        AppLocaleManager.apply(ReaderPreferencesRepository.getInstance(this).load().languagePreference)
     }
 }

@@ -101,6 +101,18 @@ data class PdfInternalLink(
     val externalUri: String? = null
 )
 
+/**
+ * Text covered by a native internal PDF link (for example a hyperref citation)
+ * together with its destination, used to resolve citations that regular
+ * expressions cannot recognize.
+ */
+data class LinkTextAnchor(
+    val sourcePage: Int,
+    val text: String,
+    val targetPageIndex: Int,
+    val targetYNorm: Float?
+)
+
 data class PdfOutlineItem(
     val title: String,
     val pageIndex: Int,

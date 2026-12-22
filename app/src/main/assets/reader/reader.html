@@ -7,6 +7,16 @@
   <link rel="stylesheet" href="reader.css" />
 </head>
 <body data-theme="cream" data-mode="paginated" data-font="literata" data-harmonize="true">
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var allowed = { theme: /^[a-z_]{2,16}$/, font: /^[a-z_]{2,16}$/, mode: /^(paginated|scroll)$/ };
+      Object.keys(allowed).forEach(function (key) {
+        var value = params.get(key);
+        if (value && allowed[key].test(value)) document.body.setAttribute('data-' + key, value);
+      });
+    })();
+  </script>
   <div id="viewport">
     <div id="content-track">
       <div id="content-root"></div>

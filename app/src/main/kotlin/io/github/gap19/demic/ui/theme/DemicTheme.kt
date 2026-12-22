@@ -87,9 +87,10 @@ private val EditorialTypography = Typography(
 @Composable
 fun DemicTheme(
     paperTheme: PaperTheme,
+    dark: Boolean = paperTheme.isDark,
     content: @Composable () -> Unit
 ) {
-    val colors = if (paperTheme.isDark) EditorialDarkColors else EditorialLightColors
+    val colors = if (dark) EditorialDarkColors else EditorialLightColors
     MaterialTheme(
         colorScheme = colors,
         typography = EditorialTypography,

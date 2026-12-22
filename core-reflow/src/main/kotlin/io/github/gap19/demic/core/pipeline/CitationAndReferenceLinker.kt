@@ -2,7 +2,7 @@ package io.github.gap19.demic.core.pipeline
 
 import io.github.gap19.demic.core.model.FigureAssetMeta
 import io.github.gap19.demic.core.model.InlineSpan
-import io.github.gap19.demic.core.model.PdfInternalLink
+import io.github.gap19.demic.core.model.LinkTextAnchor
 import io.github.gap19.demic.core.model.ReferenceEntry
 import io.github.gap19.demic.core.model.ReflowBlock
 import io.github.gap19.demic.core.model.TableAssetMeta
@@ -16,187 +16,219 @@ data class CitationLinkingResult(
 
 class CitationAndReferenceLinker {
 
+    private data class LinkHint(val text: String, val refId: String)
+
+    private data class Segment(val start: Int, val end: Int, val span: InlineSpan)
+
+    private data class Candidate(
+        val start: Int,
+        val end: Int,
+        val refIds: List<String>,
+        val assetId: String?,
+        val superscript: Boolean = false
+    ) {
+        val isCitation: Boolean get() = assetId == null
+    }
+
     fun linkAll(
         rawBlocks: List<ReflowBlock>,
-        pageLinks: Map<Int, List<PdfInternalLink>>,
+        linkAnchors: List<LinkTextAnchor>,
         figures: List<FigureAssetMeta>,
         tables: List<TableAssetMeta>
     ): CitationLinkingResult {
         val refEntries = LinkedHashMap<String, ReferenceEntry>()
         val byNumber = mutableMapOf<String, String>()
         val byAuthorYear = mutableMapOf<String, MutableList<String>>()
-        val refPageOrder = mutableMapOf<Int, MutableList<ReferenceEntry>>()
+        val refPositions = mutableMapOf<Int, MutableList<Pair<Float, String>>>()
 
-        // 1. Collect all ReferenceItem blocks and index them by number and author+year
+        // 1. Index bibliography entries by number, author and year, and page position
         for (block in rawBlocks) {
-            if (block is ReflowBlock.ReferenceItem) {
-                val numericKey = extractNumericKey(block.label, block.text)
-                val authorYearKeys = extractAuthorYearKeys(block.text)
-                val entry = ReferenceEntry(
-                    id = block.refId,
-                    numericKey = numericKey,
-                    authorYearKeys = authorYearKeys,
-                    rawText = block.text,
-                    sourcePage = block.sourcePage,
-                    anchorId = block.anchorId
-                )
-                refEntries[entry.id] = entry
-                if (numericKey != null) {
-                    byNumber.putIfAbsent(numericKey, entry.id)
-                }
-                for (ay in authorYearKeys) {
-                    byAuthorYear.getOrPut(ay) { mutableListOf() }.add(entry.id)
-                }
-                refPageOrder.getOrPut(entry.sourcePage) { mutableListOf() }.add(entry)
-            }
+            if (block !is ReflowBlock.ReferenceItem) continue
+            val numericKey = extractNumericKey(block.label, block.text)
+            val authorYearKeys = extractAuthorYearKeys(block.text)
+            val entry = ReferenceEntry(
+                id = block.refId,
+                numericKey = numericKey,
+                authorYearKeys = authorYearKeys,
+                rawText = block.text,
+                sourcePage = block.sourcePage,
+                anchorId = block.anchorId
+            )
+            refEntries[entry.id] = entry
+            if (numericKey != null) byNumber.putIfAbsent(numericKey, entry.id)
+            for (ay in authorYearKeys) byAuthorYear.getOrPut(ay) { mutableListOf() }.add(entry.id)
+            refPositions.getOrPut(block.sourcePage) { mutableListOf() }.add(block.yNorm to entry.id)
+        }
+        refPositions.values.forEach { list -> list.sortBy { it.first } }
+
+        // 2. Resolve native PDF link destinations (hyperref) to bibliography entries
+        val hintsByPage = mutableMapOf<Int, MutableList<LinkHint>>()
+        for (anchor in linkAnchors) {
+            val candidates = refPositions[anchor.targetPageIndex] ?: continue
+            val targetY = anchor.targetYNorm
+            val refId = if (targetY == null) {
+                if (candidates.size == 1) candidates.first().second else null
+            } else {
+                candidates.lastOrNull { it.first >= 0f && it.first <= targetY + 0.03f }?.second
+                    ?: candidates.first().second
+            } ?: continue
+            val text = anchor.text.trim()
+            if (text.isEmpty()) continue
+            hintsByPage.getOrPut(anchor.sourcePage) { mutableListOf() }.add(LinkHint(text, refId))
         }
 
-        // Index pages that host bibliography entries from native PDF internal links (e.g. hyperref)
-        val refPageTargets = mutableSetOf<Int>()
-        for (links in pageLinks.values) {
-            for (link in links) {
-                val targetPage = link.targetPageIndex ?: continue
-                if (targetPage in refPageOrder) {
-                    refPageTargets.add(targetPage)
-                }
-            }
-        }
-        val allowLooseAuthorYearMatch = refPageTargets.isNotEmpty() || byAuthorYear.isNotEmpty()
-
-        // Build asset lookup map ("figure 1" -> fig_1, "table 2" -> tbl_2, etc.)
+        // 3. Figure and table lookup
         val assetLookup = mutableMapOf<String, String>()
         for (fig in figures) {
             val num = Regex("\\d+").find(fig.label)?.value ?: continue
-            assetLookup["fig:$num"] = fig.id
+            assetLookup.putIfAbsent("fig:$num", fig.id)
         }
         for (tbl in tables) {
             val num = Regex("\\d+").find(tbl.label)?.value ?: continue
-            assetLookup["tbl:$num"] = tbl.id
+            assetLookup.putIfAbsent("tbl:$num", tbl.id)
         }
 
-        // 2. Link inline spans across body paragraphs
+        // 4. Link paragraphs over their concatenated text, across style boundaries
         var linkedCount = 0
         val linkedBlocks = rawBlocks.map { block ->
             if (block !is ReflowBlock.Paragraph) return@map block
-            val newSpans = mutableListOf<InlineSpan>()
-            for (span in block.spans) {
-                if (span !is InlineSpan.Plain) {
-                    newSpans.add(span)
-                    continue
-                }
-                val (rewritten, count) = linkPlainText(span.text, byNumber, byAuthorYear, assetLookup, allowLooseAuthorYearMatch)
-                linkedCount += count
-                newSpans.addAll(rewritten)
-            }
-            block.copy(spans = newSpans)
+            val hints = hintsByPage[block.sourcePage].orEmpty() + hintsByPage[block.sourcePage + 1].orEmpty()
+            val (spans, count) = linkParagraph(block.spans, byNumber, byAuthorYear, assetLookup, hints)
+            linkedCount += count
+            block.copy(spans = spans)
         }
 
-        return CitationLinkingResult(
-            blocks = linkedBlocks,
-            references = refEntries,
-            linkedCitationCount = linkedCount
-        )
+        return CitationLinkingResult(linkedBlocks, refEntries, linkedCount)
     }
 
-    private fun linkPlainText(
-        text: String,
+    private fun linkParagraph(
+        spans: List<InlineSpan>,
         byNumber: Map<String, String>,
         byAuthorYear: Map<String, List<String>>,
         assetLookup: Map<String, String>,
-        allowLooseAuthorYearMatch: Boolean
+        hints: List<LinkHint>
     ): Pair<List<InlineSpan>, Int> {
-        if (text.isEmpty()) return listOf(InlineSpan.Plain(text)) to 0
+        if (spans.isEmpty()) return spans to 0
 
-        data class MatchSpan(val start: Int, val end: Int, val span: InlineSpan, val isCitation: Boolean)
+        val segments = ArrayList<Segment>(spans.size)
+        val sb = StringBuilder()
+        for (span in spans) {
+            val t = spanText(span)
+            segments.add(Segment(sb.length, sb.length + t.length, span))
+            sb.append(t)
+        }
+        val text = sb.toString()
+        if (text.isBlank()) return spans to 0
 
-        val candidates = mutableListOf<MatchSpan>()
+        val candidates = mutableListOf<Candidate>()
+
+        fun resolveWithHints(candText: String, fallback: List<String>): List<String> {
+            if (fallback.isNotEmpty() || hints.isEmpty()) return fallback
+            return hints
+                .filter { h -> candText.contains(h.text) && (h.text.length >= 2 || h.text.all { it.isDigit() }) }
+                .map { it.refId }
+                .distinct()
+        }
 
         // A. Numeric bracket citations: [1], [12, 15], [3-6]
-        if (byNumber.isNotEmpty()) {
-            for (m in NUMERIC_BRACKET_REGEX.findAll(text)) {
-                val ids = expandNumericCitation(m.groupValues[1], byNumber)
-                if (ids.isNotEmpty()) {
-                    candidates.add(MatchSpan(m.range.first, m.range.last + 1, InlineSpan.CitationLink(m.value, ids), true))
-                }
+        for (m in NUMERIC_BRACKET_REGEX.findAll(text)) {
+            val ids = resolveWithHints(m.value, expandNumericCitation(m.groupValues[1], byNumber))
+            if (ids.isNotEmpty()) candidates.add(Candidate(m.range.first, m.range.last + 1, ids, null))
+        }
+
+        // B. SBC bracket author-year citations and C. APA / ABNT parenthetical citations
+        for (regex in listOf(SBC_BRACKET_AUTHOR_YEAR_REGEX, PAREN_AUTHOR_YEAR_REGEX)) {
+            for (m in regex.findAll(text)) {
+                val ids = resolveWithHints(m.value, resolveAuthorYearCluster(m.groupValues[1], byAuthorYear))
+                if (ids.isNotEmpty()) candidates.add(Candidate(m.range.first, m.range.last + 1, ids, null))
             }
         }
 
-        // B. SBC square-bracket author-year citations: [Diirr et al. 2022], [Diirr e Cappelli 2019]
-        if (allowLooseAuthorYearMatch && byAuthorYear.isNotEmpty()) {
-            for (m in SBC_BRACKET_AUTHOR_YEAR_REGEX.findAll(text)) {
-                val ids = resolveAuthorYearCluster(m.groupValues[1], byAuthorYear)
-                if (ids.isNotEmpty()) {
-                    candidates.add(MatchSpan(m.range.first, m.range.last + 1, InlineSpan.CitationLink(m.value, ids), true))
-                }
-            }
-
-            // C. APA / ABNT parenthetical citations: (Lumineau et al., 2021), (SILVA; SOUZA, 2022)
-            for (m in PAREN_AUTHOR_YEAR_REGEX.findAll(text)) {
-                val ids = resolveAuthorYearCluster(m.groupValues[1], byAuthorYear)
-                if (ids.isNotEmpty()) {
-                    candidates.add(MatchSpan(m.range.first, m.range.last + 1, InlineSpan.CitationLink(m.value, ids), true))
-                }
-            }
-
-            // D. Narrative citations: "Diirr et al. (2022)" or "Androulaki et al. (2018)"
-            for (m in NARRATIVE_AUTHOR_YEAR_REGEX.findAll(text)) {
-                val surname = normalizeSurname(m.groupValues[1])
-                val year = m.groupValues[2]
-                val ids = byAuthorYear["$surname|$year"].orEmpty()
-                if (ids.isNotEmpty()) {
-                    candidates.add(MatchSpan(m.range.first, m.range.last + 1, InlineSpan.CitationLink(m.value, ids), true))
-                }
-            }
+        // D. Narrative citations: "Diirr et al. (2022)"
+        for (m in NARRATIVE_AUTHOR_YEAR_REGEX.findAll(text)) {
+            val surname = normalizeSurname(m.groupValues[1])
+            val ids = resolveWithHints(m.value, byAuthorYear["$surname|${m.groupValues[2]}"].orEmpty())
+            if (ids.isNotEmpty()) candidates.add(Candidate(m.range.first, m.range.last + 1, ids, null))
         }
 
-        // E. Inline Figure / Table references
+        // E. Inline figure and table references
         if (assetLookup.isNotEmpty()) {
             for (m in INLINE_ASSET_REF_REGEX.findAll(text)) {
                 val kindWord = m.groupValues[1].lowercase()
-                val num = m.groupValues[2]
-                val key = if (kindWord.startsWith("tab")) "tbl:$num" else "fig:$num"
-                val assetId = assetLookup[key]
-                if (assetId != null) {
-                    candidates.add(MatchSpan(m.range.first, m.range.last + 1, InlineSpan.FigureRef(m.value, assetId), false))
-                }
+                val key = if (kindWord.startsWith("tab")) "tbl:${m.groupValues[2]}" else "fig:${m.groupValues[2]}"
+                val assetId = assetLookup[key] ?: continue
+                candidates.add(Candidate(m.range.first, m.range.last + 1, emptyList(), assetId))
             }
         }
 
-        if (candidates.isEmpty()) return listOf(InlineSpan.Plain(text)) to 0
+        // F. Superscript numeric citations backed by native PDF links (Nature, Elsevier styles)
+        if (hints.isNotEmpty()) {
+            for (seg in segments) {
+                if (seg.span !is InlineSpan.Superscript) continue
+                val supText = seg.span.text.trim()
+                if (!SUPERSCRIPT_CITE_REGEX.matches(supText)) continue
+                val numbers = supText.split(Regex("[^0-9]+")).filter { it.isNotEmpty() }.toSet()
+                val ids = hints.filter { h -> h.text.trim() == supText || h.text.trim() in numbers }.map { it.refId }.distinct()
+                if (ids.isNotEmpty()) candidates.add(Candidate(seg.start, seg.end, ids, null, superscript = true))
+            }
+        }
 
-        val sorted = candidates.sortedWith(compareBy<MatchSpan> { it.start }.thenByDescending { it.end - it.start })
-        val result = mutableListOf<InlineSpan>()
+        if (candidates.isEmpty()) return spans to 0
+
+        // Accept only candidates that cover prose styles (or exactly one superscript segment)
+        val accepted = candidates
+            .filter { cand ->
+                val covered = segments.filter { it.end > cand.start && it.start < cand.end }
+                if (cand.superscript) {
+                    covered.size == 1
+                } else {
+                    covered.all { it.span is InlineSpan.Plain || it.span is InlineSpan.Italic || it.span is InlineSpan.Bold }
+                }
+            }
+            .sortedWith(compareBy<Candidate> { it.start }.thenByDescending { it.end - it.start })
+
+        val out = mutableListOf<InlineSpan>()
         var cursor = 0
         var citationCount = 0
 
-        for (cand in sorted) {
-            if (cand.start < cursor) continue
-            if (cand.start > cursor) {
-                result.add(InlineSpan.Plain(text.substring(cursor, cand.start)))
+        fun emitRange(from: Int, to: Int) {
+            if (to <= from) return
+            for (seg in segments) {
+                if (seg.end <= from || seg.start >= to) continue
+                val s = maxOf(seg.start, from) - seg.start
+                val e = minOf(seg.end, to) - seg.start
+                val full = spanText(seg.span)
+                if (s == 0 && e == full.length) out.add(seg.span) else out.add(replaceSpanText(seg.span, full.substring(s, e)))
             }
-            result.add(cand.span)
-            if (cand.isCitation) citationCount++
+        }
+
+        for (cand in accepted) {
+            if (cand.start < cursor) continue
+            emitRange(cursor, cand.start)
+            val candText = text.substring(cand.start, cand.end)
+            if (cand.assetId != null) {
+                out.add(InlineSpan.FigureRef(candText, cand.assetId))
+            } else {
+                out.add(InlineSpan.CitationLink(candText, cand.refIds, cand.superscript))
+                citationCount++
+            }
             cursor = cand.end
         }
-        if (cursor < text.length) {
-            result.add(InlineSpan.Plain(text.substring(cursor)))
-        }
-        return result to citationCount
+        emitRange(cursor, text.length)
+        return out to citationCount
     }
 
     private fun expandNumericCitation(inner: String, byNumber: Map<String, String>): List<String> {
+        if (byNumber.isEmpty()) return emptyList()
         val ids = LinkedHashSet<String>()
-        val parts = inner.split(Regex("[,;]"))
-        for (rawPart in parts) {
+        for (rawPart in inner.split(Regex("[,;]"))) {
             val part = rawPart.trim()
             val rangeMatch = Regex("^(\\d{1,3})\\s*[\\-\\u2013\\u2014]\\s*(\\d{1,3})$").find(part)
             if (rangeMatch != null) {
                 val a = rangeMatch.groupValues[1].toIntOrNull() ?: continue
                 val b = rangeMatch.groupValues[2].toIntOrNull() ?: continue
                 if (b >= a && b - a <= 12) {
-                    for (n in a..b) {
-                        byNumber[n.toString()]?.let { ids.add(it) }
-                    }
+                    for (n in a..b) byNumber[n.toString()]?.let { ids.add(it) }
                 }
             } else {
                 byNumber[part]?.let { ids.add(it) }
@@ -206,17 +238,15 @@ class CitationAndReferenceLinker {
     }
 
     private fun resolveAuthorYearCluster(inner: String, byAuthorYear: Map<String, List<String>>): List<String> {
+        if (byAuthorYear.isEmpty()) return emptyList()
         val ids = LinkedHashSet<String>()
-        val subCitations = inner.split(';')
-        for (sub in subCitations) {
+        for (sub in inner.split(';')) {
             val cleaned = sub.trim()
             val years = YEAR_REGEX.findAll(cleaned).map { it.value }.toList()
             if (years.isEmpty()) continue
             val authorPart = cleaned.substringBefore(years.first()).trim(' ', ',', '.', ';')
             val firstSurname = extractFirstAuthorSurnameFromCitation(authorPart) ?: continue
-            for (y in years) {
-                byAuthorYear["$firstSurname|$y"]?.let { ids.addAll(it) }
-            }
+            for (y in years) byAuthorYear["$firstSurname|$y"]?.let { ids.addAll(it) }
         }
         return ids.toList()
     }
@@ -237,9 +267,7 @@ class CitationAndReferenceLinker {
     }
 
     private fun extractAuthorYearKeys(rawText: String): List<String> {
-        val cleaned = rawText
-            .replace(Regex("^(?:\\[\\d{1,3}\\]|\\d{1,3}\\.)\\s*"), "")
-            .trim()
+        val cleaned = rawText.replace(Regex("^(?:\\[\\d{1,3}\\]|\\d{1,3}\\.)\\s*"), "").trim()
         val years = YEAR_REGEX.findAll(cleaned).map { it.value }.distinct().take(2).toList()
         if (years.isEmpty()) return emptyList()
 
@@ -261,16 +289,12 @@ class CitationAndReferenceLinker {
             addSurnameVariants(surnames, tokens.first().trimEnd('.'))
         }
 
-        // Pattern 3: Institutional acronyms (e.g. SBC, ISO, IEEE, UNIRIO)
-        Regex("^([A-Z]{2,10})\\b").find(head)?.let {
-            surnames.add(it.groupValues[1].lowercase())
-        }
+        // Pattern 3: institutional acronyms (SBC, ISO, IEEE, UNIRIO)
+        Regex("^([A-Z]{2,10})\\b").find(head)?.let { surnames.add(it.groupValues[1].lowercase()) }
 
         val keys = mutableListOf<String>()
         for (s in surnames) {
-            if (s.length >= 2) {
-                for (y in years) keys.add("$s|$y")
-            }
+            if (s.length >= 2) for (y in years) keys.add("$s|$y")
         }
         return keys.distinct()
     }
@@ -287,8 +311,7 @@ class CitationAndReferenceLinker {
 
     private fun normalizeSurname(raw: String): String {
         val decomposed = Normalizer.normalize(raw.lowercase().trim(), Normalizer.Form.NFD)
-        return decomposed.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
-            .replace(Regex("[^a-z]"), "")
+        return decomposed.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "").replace(Regex("[^a-z]"), "")
     }
 
     companion object {
@@ -298,5 +321,28 @@ class CitationAndReferenceLinker {
         private val PAREN_AUTHOR_YEAR_REGEX = Regex("\\(([A-Z\u00c0-\u00dd][^\\)\\n]{2,130}?\\b(?:19|20)\\d{2}[a-z]?(?:\\s*;\\s*[^\\)\\n]{2,130}?\\b(?:19|20)\\d{2}[a-z]?)*)\\)")
         private val NARRATIVE_AUTHOR_YEAR_REGEX = Regex("\\b([A-Z\u00c0-\u00dd][a-z\u00e0-\u00ff'-]{2,25})(?:\\s+et\\s+al\\.|\\s+(?:and|e|&)\\s+[A-Z\u00c0-\u00dd][a-z\u00e0-\u00ff'-]{2,25})?\\s*\\(((?:19|20)\\d{2})[a-z]?\\)")
         private val INLINE_ASSET_REF_REGEX = Regex("\\b(Figures?|Figs?\\.|Figuras?|Tables?|Tabelas?)\\s+(\\d{1,2})\\b")
+        private val SUPERSCRIPT_CITE_REGEX = Regex("^\\d{1,3}(?:\\s*[,\\-\\u2013]\\s*\\d{1,3})*$")
+
+        fun spanText(span: InlineSpan): String = when (span) {
+            is InlineSpan.Plain -> span.text
+            is InlineSpan.Bold -> span.text
+            is InlineSpan.Italic -> span.text
+            is InlineSpan.Superscript -> span.text
+            is InlineSpan.Subscript -> span.text
+            is InlineSpan.MathVar -> span.text
+            is InlineSpan.CitationLink -> span.text
+            is InlineSpan.FigureRef -> span.text
+        }
+
+        fun replaceSpanText(span: InlineSpan, newText: String): InlineSpan = when (span) {
+            is InlineSpan.Plain -> span.copy(text = newText)
+            is InlineSpan.Bold -> span.copy(text = newText)
+            is InlineSpan.Italic -> span.copy(text = newText)
+            is InlineSpan.Superscript -> span.copy(text = newText)
+            is InlineSpan.Subscript -> span.copy(text = newText)
+            is InlineSpan.MathVar -> span.copy(text = newText)
+            is InlineSpan.CitationLink -> span.copy(text = newText)
+            is InlineSpan.FigureRef -> span.copy(text = newText)
+        }
     }
 }

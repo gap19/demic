@@ -397,23 +397,16 @@ class ParagraphAndMathReconstructor {
 
         val firstChar = trimmedNext.firstOrNull() ?: return LineJoinMode.SPACE
         if (!firstChar.isLowerCase()) return LineJoinMode.KEEP_HYPHEN_NO_SPACE
-
-        val prevWord = Regex("([a-zA-Z\u00c0-\u00ff]+)-$").find(trimmedPrev)?.groupValues?.get(1)?.lowercase()
-            ?: return LineJoinMode.SPACE
-        val nextWord = Regex("^([a-zA-Z\u00c0-\u00ff]+)").find(trimmedNext)?.groupValues?.get(1)?.lowercase()
-            ?: return LineJoinMode.SPACE
-
-        // Preserve Portuguese enclitic pronouns (e.g. "observa-se", "trata-se", "analisa-lo")
-        if (language == "pt-BR" && nextWord in PT_ENCLITIC_PRONOUNS) {
-            return LineJoinMode.KEEP_HYPHEN_NO_SPACE
+        if (!Regex("([a-zA-Z\u00c0-\u00ff]+)-$").containsMatchIn(trimmedPrev) ||
+            !Regex("^([a-zA-Z\u00c0-\u00ff]+)").containsMatchIn(trimmedNext)
+        ) {
+            return LineJoinMode.SPACE
         }
-
-        // Preserve known compound prefixes and scholarly hyphenated compounds
-        if (prevWord in PRESERVED_HYPHEN_PREFIXES || "$prevWord-$nextWord" in PRESERVED_COMPOUNDS) {
-            return LineJoinMode.KEEP_HYPHEN_NO_SPACE
+        return if (shouldKeepHyphenAcrossBreak(trimmedPrev, trimmedNext, language)) {
+            LineJoinMode.KEEP_HYPHEN_NO_SPACE
+        } else {
+            LineJoinMode.DEHYPHENATE
         }
-
-        return LineJoinMode.DEHYPHENATE
     }
 
     private fun glyphsToSpans(line: TextLineSegment): List<InlineSpan> {
@@ -549,5 +542,18 @@ class ParagraphAndMathReconstructor {
             "fine-tuning", "on-device", "peer-reviewed", "cross-organizational",
             "inter-organizational", "socio-technical", "long-term", "short-term"
         )
+
+        fun shouldKeepHyphenAcrossBreak(prevTail: String, nextHead: String, language: String): Boolean {
+            val trimmedPrev = prevTail.trimEnd()
+            val trimmedNext = nextHead.trimStart()
+            val firstChar = trimmedNext.firstOrNull() ?: return false
+            if (!firstChar.isLowerCase()) return true
+            val prevWord = Regex("([a-zA-Z\u00c0-\u00ff]+)-$").find(trimmedPrev)?.groupValues?.get(1)?.lowercase()
+                ?: return false
+            val nextWord = Regex("^([a-zA-Z\u00c0-\u00ff]+)").find(trimmedNext)?.groupValues?.get(1)?.lowercase()
+                ?: return false
+            if (language == "pt-BR" && nextWord in PT_ENCLITIC_PRONOUNS) return true
+            return prevWord in PRESERVED_HYPHEN_PREFIXES || "$prevWord-$nextWord" in PRESERVED_COMPOUNDS
+        }
     }
 }

@@ -64,12 +64,18 @@ class HtmlChapterBuilder {
                 }
 
                 is ReflowBlock.DisplayEquation -> {
+                    val eqStyle = buildString {
+                        if (block.widthEm > 0f) append("width:min(100%,").append(fmt(block.widthEm)).append("em);")
+                        if (block.aspectRatio > 0f) append("aspect-ratio:").append(fmt(block.aspectRatio)).append(";")
+                    }
                     sb.append("<div id=\"").append(escapeAttr(block.anchorId)).append("\"")
                         .append(" class=\"equation-block\"")
                         .append(" data-anchor=\"").append(escapeAttr(block.anchorId)).append("\"")
                         .append(" data-pdf-page=\"").append(block.sourcePage).append("\"")
                         .append(" data-zoom-src=\"").append(escapeAttr(block.imageFile)).append("\">")
-                        .append("<img class=\"equation-img\" src=\"").append(escapeAttr(block.imageFile)).append("\" alt=\"Equation\" loading=\"lazy\" />")
+                        .append("<img class=\"equation-img\" src=\"").append(escapeAttr(block.imageFile)).append("\" alt=\"Equation\"")
+                    if (eqStyle.isNotEmpty()) sb.append(" style=\"").append(eqStyle).append("\"")
+                    sb.append(" />")
                     if (!block.equationNumber.isNullOrBlank()) {
                         sb.append("<span class=\"eq-num\">(").append(escapeHtml(block.equationNumber)).append(")</span>")
                     }
@@ -85,7 +91,8 @@ class HtmlChapterBuilder {
                         .append("<img class=\"figure-img\" src=\"").append(escapeAttr(block.imageFile)).append("\"")
                         .append(" alt=\"").append(escapeAttr(block.label)).append("\"")
                         .append(" data-zoom-src=\"").append(escapeAttr(block.imageFile)).append("\"")
-                        .append(" data-zoom-caption=\"").append(escapeAttr(block.caption)).append("\" loading=\"lazy\" />")
+                        .append(" data-zoom-caption=\"").append(escapeAttr(block.caption)).append("\"")
+                        .append(aspectStyle(block.aspectRatio)).append(" />")
                     if (block.caption.isNotBlank()) {
                         sb.append("<figcaption class=\"figure-caption\">").append(escapeHtml(block.caption)).append("</figcaption>")
                     }
@@ -124,7 +131,8 @@ class HtmlChapterBuilder {
                         sb.append("<img class=\"figure-img\" src=\"").append(escapeAttr(block.fallbackImageFile)).append("\"")
                             .append(" alt=\"").append(escapeAttr(block.label)).append("\"")
                             .append(" data-zoom-src=\"").append(escapeAttr(block.fallbackImageFile)).append("\"")
-                            .append(" data-zoom-caption=\"").append(escapeAttr(block.caption)).append("\" loading=\"lazy\" />")
+                            .append(" data-zoom-caption=\"").append(escapeAttr(block.caption)).append("\"")
+                            .append(aspectStyle(block.aspectRatio)).append(" />")
                     }
                     sb.append("</figure>\n")
                 }
@@ -178,11 +186,13 @@ $bodyFragment
                 is InlineSpan.Subscript -> sb.append("<sub>").append(escapeHtml(span.text)).append("</sub>")
                 is InlineSpan.MathVar -> sb.append("<var class=\"math-var\">").append(escapeHtml(span.text)).append("</var>")
                 is InlineSpan.CitationLink -> {
+                    if (span.superscript) sb.append("<sup>")
                     sb.append("<a href=\"#\" class=\"cite-link\" data-ref-ids=\"")
                         .append(escapeAttr(span.refIds.joinToString(",")))
                         .append("\">")
                         .append(escapeHtml(span.text))
                         .append("</a>")
+                    if (span.superscript) sb.append("</sup>")
                 }
                 is InlineSpan.FigureRef -> {
                     sb.append("<a href=\"#\" class=\"asset-ref\" data-asset-id=\"")
@@ -196,6 +206,11 @@ $bodyFragment
     }
 
     companion object {
+        private fun fmt(value: Float): String = String.format(java.util.Locale.ROOT, "%.4f", value)
+
+        private fun aspectStyle(aspect: Float): String =
+            if (aspect > 0.05f) " style=\"aspect-ratio:${fmt(aspect)};\"" else ""
+
         fun escapeHtml(text: String): String {
             val sb = StringBuilder(text.length + 16)
             for (ch in text) {

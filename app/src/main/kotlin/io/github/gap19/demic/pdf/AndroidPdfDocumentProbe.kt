@@ -11,6 +11,7 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import com.tom_roush.pdfbox.contentstream.PDFGraphicsStreamEngine
 import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImage
@@ -19,6 +20,7 @@ import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionURI
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDNamedDestination
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitWidthDestination
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageXYZDestination
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import com.tom_roush.pdfbox.text.PDFTextStripper
@@ -39,11 +41,18 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.roundToInt
 
-class AndroidPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
+class AndroidPdfDocumentProbe(pdfFile: File) : PdfDocumentProbe {
 
-    private val document: PDDocument = PDDocument.load(pdfFile)
+    // Mixed memory mode spills large parsed structures to a scratch file instead of the heap
+    private val document: PDDocument = PDDocument.load(pdfFile, MemoryUsageSetting.setupMixed(PARSER_MAIN_MEMORY_BYTES))
     private val pfd: ParcelFileDescriptor = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
-    private val nativeRenderer: PdfRenderer = PdfRenderer(pfd)
+    private val nativeRenderer: PdfRenderer = try {
+        PdfRenderer(pfd)
+    } catch (t: Throwable) {
+        try { pfd.close() } catch (_: Exception) {}
+        try { document.close() } catch (_: Exception) {}
+        throw t
+    }
 
     override val pageCount: Int
         get() = document.numberOfPages
@@ -58,22 +67,21 @@ class AndroidPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
 
     override fun probePage(pageIndex: Int): ProbedPage {
         val page = document.getPage(pageIndex)
-        val mediaBox = page.cropBox ?: page.mediaBox
-        val widthPt = mediaBox.width
-        val heightPt = mediaBox.height
-
-        val glyphs = extractGlyphs(pageIndex)
-        val graphics = extractGraphics(page, widthPt, heightPt)
-        val links = extractLinks(page, widthPt, heightPt)
-
+        val box = page.cropBox ?: page.mediaBox
         return ProbedPage(
             pageIndex = pageIndex,
-            widthPt = widthPt,
-            heightPt = heightPt,
-            glyphs = glyphs,
-            graphics = graphics,
-            links = links
+            widthPt = box.width,
+            heightPt = box.height,
+            glyphs = extractGlyphs(pageIndex),
+            graphics = extractGraphics(page, box.width, box.height),
+            links = extractLinks(page, box.width, box.height)
         )
+    }
+
+    override fun probePageText(pageIndex: Int): ProbedPage {
+        val page = document.getPage(pageIndex)
+        val box = page.cropBox ?: page.mediaBox
+        return ProbedPage(pageIndex, box.width, box.height, extractGlyphs(pageIndex), emptyList(), emptyList())
     }
 
     override fun renderRegionPng(
@@ -87,16 +95,22 @@ class AndroidPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
         if (pageIndex !in 0 until nativeRenderer.pageCount) return ByteArray(0)
 
         nativeRenderer.openPage(pageIndex).use { page ->
-            val scale = (dpi / 72f).coerceIn(1.2f, 4.2f)
+            val regionWidthPt = clamped.width * page.width
+            val regionHeightPt = clamped.height * page.height
+            // Reduce the scale (instead of truncating the crop) so large regions always fit
+            val scale = minOf(
+                dpi / 72f,
+                MAX_CROP_PX / regionWidthPt.coerceAtLeast(1f),
+                MAX_CROP_PX / regionHeightPt.coerceAtLeast(1f)
+            ).coerceAtLeast(0.5f)
             val fullW = (page.width * scale).roundToInt().coerceAtLeast(1)
             val fullH = (page.height * scale).roundToInt().coerceAtLeast(1)
 
             val cropX = (clamped.x0 * fullW).roundToInt().coerceIn(0, fullW - 1)
             val cropY = (clamped.y0 * fullH).roundToInt().coerceIn(0, fullH - 1)
-            val cropW = (clamped.width * fullW).roundToInt().coerceIn(1, (fullW - cropX).coerceAtMost(2200))
-            val cropH = (clamped.height * fullH).roundToInt().coerceIn(1, (fullH - cropY).coerceAtMost(2200))
+            val cropW = (clamped.width * fullW).roundToInt().coerceIn(1, fullW - cropX)
+            val cropH = (clamped.height * fullH).roundToInt().coerceIn(1, fullH - cropY)
 
-            // Render directly into the cropped target bitmap via Matrix translation to keep RAM tiny
             val bitmap = Bitmap.createBitmap(cropW, cropH, Bitmap.Config.ARGB_8888)
             try {
                 Canvas(bitmap).drawColor(Color.WHITE)
@@ -105,11 +119,7 @@ class AndroidPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
                     postTranslate(-cropX.toFloat(), -cropY.toFloat())
                 }
                 page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-
-                if (transparentInk) {
-                    applyTransparentInkInPlace(bitmap)
-                }
-
+                if (transparentInk) applyTransparentInkInPlace(bitmap)
                 val baos = ByteArrayOutputStream()
                 bitmap.compress(Bitmap.CompressFormat.PNG, 95, baos)
                 return baos.toByteArray()
@@ -123,16 +133,13 @@ class AndroidPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
         if (nativeRenderer.pageCount <= 0) return
         nativeRenderer.openPage(0).use { page ->
             val scale = maxWidthPx.toFloat() / page.width.coerceAtLeast(1)
-            val w = maxWidthPx
             val h = (page.height * scale).roundToInt().coerceAtLeast(1)
-            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val bmp = Bitmap.createBitmap(maxWidthPx, h, Bitmap.Config.ARGB_8888)
             try {
                 Canvas(bmp).drawColor(Color.WHITE)
                 page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                 destinationFile.parentFile?.mkdirs()
-                FileOutputStream(destinationFile).use { out ->
-                    bmp.compress(Bitmap.CompressFormat.PNG, 90, out)
-                }
+                FileOutputStream(destinationFile).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 90, out) }
             } finally {
                 bmp.recycle()
             }
@@ -151,11 +158,7 @@ class AndroidPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
             val b = rgb and 0xFF
             val lum = 0.299 * r + 0.587 * g + 0.114 * b
             val alpha = (((244.0 - lum) * 255.0) / 184.0).roundToInt().coerceIn(0, 255)
-            pixels[i] = if (alpha < 10) {
-                0x00000000
-            } else {
-                (alpha shl 24) or (0x1E shl 16) or (0x1C shl 8) or 0x1A
-            }
+            pixels[i] = if (alpha < 10) 0 else (alpha shl 24) or (0x1E shl 16) or (0x1C shl 8) or 0x1A
         }
         bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
     }
@@ -174,28 +177,28 @@ class AndroidPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
                 if (unicode.isEmpty()) return
                 val fontName = text.font?.name ?: ""
                 val lowerFont = fontName.lowercase()
-                val isBold = lowerFont.contains("bold") || lowerFont.contains("bx") || lowerFont.contains("demi") || lowerFont.contains("black") || lowerFont.contains("heavy") || lowerFont.contains("medi")
-                val isItalic = lowerFont.contains("italic") || lowerFont.contains("oblique") || (lowerFont.contains("ti") && lowerFont.contains("cm")) || lowerFont.contains("sl")
-                val isMath = lowerFont.contains("cmmi") || lowerFont.contains("cmsy") || lowerFont.contains("cmex") || lowerFont.contains("msbm") || lowerFont.contains("msam") || lowerFont.contains("math") || lowerFont.contains("symbol") || lowerFont.contains("stix")
+                val isBold = lowerFont.contains("bold") || lowerFont.contains("bx") || lowerFont.contains("demi") ||
+                    lowerFont.contains("black") || lowerFont.contains("heavy") || lowerFont.contains("medi")
+                val isItalic = lowerFont.contains("italic") || lowerFont.contains("oblique") ||
+                    (lowerFont.contains("ti") && lowerFont.contains("cm")) || lowerFont.contains("sl")
+                val isMath = lowerFont.contains("cmmi") || lowerFont.contains("cmsy") || lowerFont.contains("cmex") ||
+                    lowerFont.contains("msbm") || lowerFont.contains("msam") || lowerFont.contains("math") ||
+                    lowerFont.contains("symbol") || lowerFont.contains("stix")
 
                 val matrix = text.textMatrix
-                val angleRad = atan2(matrix.shearY.toDouble(), matrix.scaleX.toDouble())
-                val angleDeg = Math.toDegrees(angleRad).toFloat()
-
+                val angleDeg = Math.toDegrees(atan2(matrix.shearY.toDouble(), matrix.scaleX.toDouble())).toFloat()
                 val rawFontPt = maxOf(text.fontSizeInPt, abs(text.xScale))
                 val fontPt = rawFontPt.takeIf { it > 0.5f && it < 120f } ?: text.heightDir.coerceIn(4f, 72f)
                 val h = text.heightDir.takeIf { it > 0.5f } ?: fontPt
-                val w = text.widthDirAdj.coerceAtLeast(0.5f)
                 val baseline = text.yDirAdj
-                val topY = (baseline - h).coerceAtLeast(0f)
                 val validSpace = text.widthOfSpace.takeIf { it >= fontPt * 0.16f && it <= fontPt * 0.50f } ?: 0f
 
                 glyphs.add(
                     GlyphPosition(
                         unicode = unicode,
                         x = text.xDirAdj,
-                        y = topY,
-                        width = w,
+                        y = (baseline - h).coerceAtLeast(0f),
+                        width = text.widthDirAdj.coerceAtLeast(0.5f),
                         height = h,
                         baselineY = baseline,
                         fontSizePt = fontPt,
@@ -233,16 +236,20 @@ class AndroidPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
                 val ctm = graphicsState.currentTransformationMatrix
                 val x = ctm.translateX
                 val y = ctm.translateY
-                val w = abs(ctm.scalingFactorX)
-                val h = abs(ctm.scalingFactorY)
-                if (w >= 8f && h >= 8f) {
+                if (abs(ctm.scalingFactorX) >= 8f && abs(ctm.scalingFactorY) >= 8f) {
                     val x0 = minOf(x, x + ctm.scalingFactorX).coerceIn(0f, widthPt)
                     val x1 = maxOf(x, x + ctm.scalingFactorX).coerceIn(0f, widthPt)
                     val yPdfMin = minOf(y, y + ctm.scalingFactorY)
                     val yPdfMax = maxOf(y, y + ctm.scalingFactorY)
-                    val y0 = (heightPt - yPdfMax).coerceIn(0f, heightPt)
-                    val y1 = (heightPt - yPdfMin).coerceIn(0f, heightPt)
-                    regions.add(GraphicRegion(x0, y0, x1, y1, GraphicKind.BITMAP))
+                    regions.add(
+                        GraphicRegion(
+                            x0,
+                            (heightPt - yPdfMax).coerceIn(0f, heightPt),
+                            x1,
+                            (heightPt - yPdfMin).coerceIn(0f, heightPt),
+                            GraphicKind.BITMAP
+                        )
+                    )
                 }
             }
 
@@ -267,22 +274,26 @@ class AndroidPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
             override fun fillAndStrokePath(windingRule: Path.FillType) { recordCurrentPath(); path.reset() }
             override fun shadingFill(shadingName: COSName) {}
 
+            @Suppress("DEPRECATION")
             private fun recordCurrentPath() {
                 path.computeBounds(bounds, true)
                 val w = bounds.width()
                 val h = bounds.height()
                 if (w < 1f && h < 1f) return
-                val x0 = bounds.left.coerceIn(0f, widthPt)
-                val x1 = bounds.right.coerceIn(0f, widthPt)
-                val y0 = (heightPt - bounds.bottom).coerceIn(0f, heightPt)
-                val y1 = (heightPt - bounds.top).coerceIn(0f, heightPt)
-
                 val kind = when {
                     h <= 3.0f && w >= 18f -> GraphicKind.HORIZONTAL_RULE
                     w <= 3.0f && h >= 18f -> GraphicKind.VERTICAL_RULE
                     else -> GraphicKind.VECTOR_CLUSTER
                 }
-                regions.add(GraphicRegion(x0, y0, x1, y1, kind))
+                regions.add(
+                    GraphicRegion(
+                        bounds.left.coerceIn(0f, widthPt),
+                        (heightPt - bounds.bottom).coerceIn(0f, heightPt),
+                        bounds.right.coerceIn(0f, widthPt),
+                        (heightPt - bounds.top).coerceIn(0f, heightPt),
+                        kind
+                    )
+                )
             }
         }
         try {
@@ -305,11 +316,11 @@ class AndroidPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
                 x1 = (rect.upperRightX / widthPt).coerceIn(0f, 1f),
                 y1 = ((heightPt - rect.lowerLeftY) / heightPt).coerceIn(0f, 1f)
             )
-            var dest = ann.destination
+            var dest = try { ann.destination } catch (_: Exception) { null }
             var uri: String? = null
             if (dest == null) {
-                when (val act = ann.action) {
-                    is PDActionGoTo -> dest = act.destination
+                when (val act = try { ann.action } catch (_: Exception) { null }) {
+                    is PDActionGoTo -> dest = try { act.destination } catch (_: Exception) { null }
                     is PDActionURI -> uri = act.uri
                 }
             }
@@ -318,12 +329,18 @@ class AndroidPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
             }
             if (dest is PDPageDestination) {
                 val targetIdx = try { dest.retrievePageNumber() } catch (_: Exception) { -1 }
-                val targetY = if (dest is PDPageXYZDestination && dest.top > 0) {
-                    ((heightPt - dest.top) / heightPt).coerceIn(0f, 1f)
-                } else null
-                if (targetIdx >= 0) {
-                    out.add(PdfInternalLink(norm, targetIdx, targetY, null))
+                val targetHeightPt = if (targetIdx in 0 until document.numberOfPages) {
+                    val targetBox = document.getPage(targetIdx).let { it.cropBox ?: it.mediaBox }
+                    targetBox.height.takeIf { it > 0f } ?: heightPt
+                } else {
+                    heightPt
                 }
+                val targetY = when {
+                    dest is PDPageXYZDestination && dest.top > 0 -> ((targetHeightPt - dest.top) / targetHeightPt).coerceIn(0f, 1f)
+                    dest is PDPageFitWidthDestination && dest.top > 0 -> ((targetHeightPt - dest.top) / targetHeightPt).coerceIn(0f, 1f)
+                    else -> null
+                }
+                if (targetIdx >= 0) out.add(PdfInternalLink(norm, targetIdx, targetY, null))
             } else if (uri != null) {
                 out.add(PdfInternalLink(norm, null, null, uri))
             }
@@ -336,13 +353,12 @@ class AndroidPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
         val result = mutableListOf<PdfOutlineItem>()
         fun walk(node: PDOutlineItem?, level: Int) {
             var cur = node
-            while (cur != null) {
+            var guard = 0
+            while (cur != null && guard++ < 2000) {
                 val destPage = try { cur.findDestinationPage(document) } catch (_: Exception) { null }
                 val idx = if (destPage != null) document.pages.indexOf(destPage) else -1
-                if (idx >= 0 && !cur.title.isNullOrBlank()) {
-                    result.add(PdfOutlineItem(cur.title.trim(), idx, level))
-                }
-                walk(cur.firstChild, level + 1)
+                if (idx >= 0 && !cur.title.isNullOrBlank()) result.add(PdfOutlineItem(cur.title.trim(), idx, level))
+                if (level < 4) walk(cur.firstChild, level + 1)
                 cur = cur.nextSibling
             }
         }
@@ -357,30 +373,31 @@ class AndroidPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
     }
 
     companion object {
-        fun renderFullPageBitmap(pdfFile: File, pageIndex: Int, targetWidthPx: Int): Bitmap? {
-            if (!pdfFile.isFile) return null
-            PdfPageRenderSession(pdfFile).use { session ->
-                return session.renderPage(pageIndex, targetWidthPx)
-            }
-        }
+        private const val MAX_CROP_PX = 2200f
+        private const val PARSER_MAIN_MEMORY_BYTES = 48L * 1024 * 1024
     }
 }
 
 /**
- * Maintains a persistent PdfRenderer session for smooth page flipping in the original PDF mirror.
+ * Persistent PdfRenderer session for the original PDF mirror. Calls after [close]
+ * return null instead of touching a released native renderer.
  */
 class PdfPageRenderSession(pdfFile: File) : Closeable {
     private val pfd: ParcelFileDescriptor = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
     private val renderer: PdfRenderer = PdfRenderer(pfd)
+    private var closed = false
+
+    val pageCount: Int
+        @Synchronized get() = if (closed) 0 else renderer.pageCount
 
     @Synchronized
     fun renderPage(pageIndex: Int, targetWidthPx: Int): Bitmap? {
-        if (pageIndex !in 0 until renderer.pageCount) return null
+        if (closed || pageIndex !in 0 until renderer.pageCount) return null
         renderer.openPage(pageIndex).use { page ->
-            val clampedW = targetWidthPx.coerceIn(600, 2200)
-            val scale = clampedW.toFloat() / page.width.coerceAtLeast(1)
-            val h = (page.height * scale).roundToInt().coerceAtLeast(1)
-            val bmp = Bitmap.createBitmap(clampedW, h, Bitmap.Config.ARGB_8888)
+            val width = targetWidthPx.coerceIn(480, 2400)
+            val scale = width.toFloat() / page.width.coerceAtLeast(1)
+            val height = (page.height * scale).roundToInt().coerceIn(1, 3600)
+            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             Canvas(bmp).drawColor(Color.WHITE)
             page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
             return bmp
@@ -389,6 +406,8 @@ class PdfPageRenderSession(pdfFile: File) : Closeable {
 
     @Synchronized
     override fun close() {
+        if (closed) return
+        closed = true
         try { renderer.close() } catch (_: Exception) {}
         try { pfd.close() } catch (_: Exception) {}
     }

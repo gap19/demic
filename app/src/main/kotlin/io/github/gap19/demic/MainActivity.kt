@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -20,7 +21,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.core.content.IntentCompat
 import androidx.core.view.WindowCompat
+import io.github.gap19.demic.data.ArticleEntity
+import io.github.gap19.demic.data.ImportFailure
 import io.github.gap19.demic.data.LibraryRepository
 import io.github.gap19.demic.data.ReaderPreferencesRepository
 import io.github.gap19.demic.data.ReadingFlowMode
@@ -31,7 +35,10 @@ import io.github.gap19.demic.ui.reader.ReaderScreen
 import io.github.gap19.demic.ui.settings.AboutScreen
 import io.github.gap19.demic.ui.settings.SettingsScreen
 import io.github.gap19.demic.ui.theme.DemicTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 private object RouteNames {
@@ -46,42 +53,54 @@ class MainActivity : AppCompatActivity() {
     private lateinit var prefsRepo: ReaderPreferencesRepository
     private lateinit var libraryRepo: LibraryRepository
 
-    private val incomingUriFlow = MutableSharedFlow<Uri>(extraBufferCapacity = 4)
+    /** Document shared with or opened by Demic that still awaits import. */
+    private val pendingUri = MutableStateFlow<Uri?>(null)
     private val volumeTurnFlow = MutableSharedFlow<Int>(extraBufferCapacity = 8)
+
+    @Volatile
     private var currentlyInReader: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        prefsRepo = ReaderPreferencesRepository(applicationContext)
+        prefsRepo = ReaderPreferencesRepository.getInstance(applicationContext)
         libraryRepo = LibraryRepository(applicationContext)
         AppLocaleManager.apply(prefsRepo.load().languagePreference)
 
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        handleIncomingIntent(intent)
+        // A recreated activity (rotation, language change) must not import the launch document again.
+        if (savedInstanceState == null) handleIncomingIntent(intent)
 
         setContent {
             val prefs by prefsRepo.state.collectAsState()
-            val articles by libraryRepo.observeArticles().collectAsState(initial = emptyList())
+            val articlesFlow = remember { libraryRepo.observeArticles() }
+            val articlesOrNull by articlesFlow.collectAsState(initial = null)
+            val articles = articlesOrNull.orEmpty()
+            val incoming by pendingUri.collectAsState()
             val scope = rememberCoroutineScope()
 
             var routeName by rememberSaveable { mutableStateOf(RouteNames.LIBRARY) }
             var openArticleId by rememberSaveable { mutableStateOf<String?>(null) }
+            var lastOpened by remember { mutableStateOf<ArticleEntity?>(null) }
             var importProgress by remember { mutableStateOf<ImportProgressState?>(null) }
+            var importJob by remember { mutableStateOf<Job?>(null) }
             var importError by remember { mutableStateOf<String?>(null) }
 
             val activeReader = routeName == RouteNames.READER && openArticleId != null
-            currentlyInReader = activeReader
+            val systemDark = isSystemInDarkTheme()
+            val darkChrome = if (activeReader) prefs.paperTheme.isDark else prefs.paperTheme.isDark || systemDark
+
+            LaunchedEffect(activeReader) { currentlyInReader = activeReader }
 
             BackHandler(enabled = routeName != RouteNames.LIBRARY && !activeReader) {
                 routeName = RouteNames.LIBRARY
             }
 
-            // Synchronize system bars, window brightness, and keep-screen-on state
-            LaunchedEffect(prefs.paperTheme, prefs.customBrightness, prefs.keepScreenOn, activeReader) {
+            // Synchronize system bar icons, window brightness, and keep-screen-on state.
+            LaunchedEffect(darkChrome, prefs.customBrightness, prefs.keepScreenOn, activeReader) {
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
-                controller.isAppearanceLightStatusBars = !prefs.paperTheme.isDark
-                controller.isAppearanceLightNavigationBars = !prefs.paperTheme.isDark
+                controller.isAppearanceLightStatusBars = !darkChrome
+                controller.isAppearanceLightNavigationBars = !darkChrome
 
                 val lp = window.attributes
                 lp.screenBrightness = if (activeReader && prefs.customBrightness >= 0f) {
@@ -98,38 +117,62 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            fun triggerUriImport(uri: Uri) {
-                scope.launch {
-                    importProgress = ImportProgressState(1, 2)
+            fun openReader(article: ArticleEntity) {
+                lastOpened = article
+                openArticleId = article.id
+                routeName = RouteNames.READER
+            }
+
+            fun runImport(block: suspend (onProgress: (Int, Int) -> Unit) -> ArticleEntity) {
+                importJob?.cancel()
+                importProgress = ImportProgressState(0, 1)
+                importJob = scope.launch {
                     try {
-                        val imported = libraryRepo.importFromUri(uri) { cur, tot ->
-                            importProgress = ImportProgressState(cur, tot)
-                        }
-                        importProgress = null
-                        openArticleId = imported.id
-                        routeName = RouteNames.READER
+                        val imported = block { cur, tot -> importProgress = ImportProgressState(cur, tot) }
+                        openReader(imported)
+                    } catch (e: CancellationException) {
+                        // Cancelled by the reader; partial files are removed by the repository.
                     } catch (e: Exception) {
-                        importProgress = null
-                        importError = getString(R.string.library_import_error, e.message ?: e::class.java.simpleName)
+                        importError = describeImportFailure(e)
+                    } finally {
+                        if (importJob == coroutineContext[Job]) {
+                            importProgress = null
+                            importJob = null
+                        }
                     }
                 }
             }
 
-            LaunchedEffect(Unit) {
-                incomingUriFlow.collect { uri ->
-                    triggerUriImport(uri)
-                }
+            LaunchedEffect(incoming) {
+                val uri = incoming ?: return@LaunchedEffect
+                pendingUri.value = null
+                openArticleId = null
+                lastOpened = null
+                routeName = RouteNames.LIBRARY
+                runImport { progress -> libraryRepo.importFromUri(uri, progress) }
             }
 
             val filePickerLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocument()
             ) { uri ->
-                if (uri != null) {
-                    triggerUriImport(uri)
+                if (uri != null) runImport { progress -> libraryRepo.importFromUri(uri, progress) }
+            }
+
+            val targetId = openArticleId
+            val resolvedArticle = targetId?.let { id ->
+                articles.firstOrNull { it.id == id } ?: lastOpened?.takeIf { it.id == id }
+            }
+
+            // A saved route may point to a document removed in the meantime.
+            LaunchedEffect(routeName, targetId, articlesOrNull != null, resolvedArticle == null) {
+                if (routeName == RouteNames.READER && articlesOrNull != null && resolvedArticle == null) {
+                    if (targetId != null) importError = getString(R.string.library_article_missing)
+                    openArticleId = null
+                    routeName = RouteNames.LIBRARY
                 }
             }
 
-            DemicTheme(paperTheme = prefs.paperTheme) {
+            DemicTheme(paperTheme = prefs.paperTheme, dark = darkChrome) {
                 when (routeName) {
                     RouteNames.LIBRARY -> {
                         LibraryScreen(
@@ -140,26 +183,15 @@ class MainActivity : AppCompatActivity() {
                             onImportClick = {
                                 filePickerLauncher.launch(arrayOf("application/pdf", "application/epub+zip"))
                             },
+                            onCancelImport = {
+                                importJob?.cancel()
+                                importJob = null
+                                importProgress = null
+                            },
                             onLoadSampleClick = {
-                                scope.launch {
-                                    importProgress = ImportProgressState(1, 2)
-                                    try {
-                                        val sample = libraryRepo.importBuiltInSample { cur, tot ->
-                                            importProgress = ImportProgressState(cur, tot)
-                                        }
-                                        importProgress = null
-                                        openArticleId = sample.id
-                                        routeName = RouteNames.READER
-                                    } catch (e: Exception) {
-                                        importProgress = null
-                                        importError = getString(R.string.library_import_error, e.message ?: "Error")
-                                    }
-                                }
+                                runImport { progress -> libraryRepo.importBuiltInSample(progress) }
                             },
-                            onOpenArticle = { article ->
-                                openArticleId = article.id
-                                routeName = RouteNames.READER
-                            },
+                            onOpenArticle = { article -> openReader(article) },
                             onUpdateStatus = { article, status ->
                                 scope.launch { libraryRepo.updateStatus(article.id, status) }
                             },
@@ -172,11 +204,9 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     RouteNames.READER -> {
-                        val targetId = openArticleId
-                        val resolved = articles.firstOrNull { it.id == targetId }
-                        if (targetId != null && resolved != null) {
+                        if (targetId != null && resolvedArticle != null) {
                             key(targetId) {
-                                val stableInitialArticle = remember(targetId) { resolved }
+                                val stableInitialArticle = remember(targetId) { resolvedArticle }
                                 ReaderScreen(
                                     article = stableInitialArticle,
                                     repository = libraryRepo,
@@ -185,12 +215,11 @@ class MainActivity : AppCompatActivity() {
                                     onUpdatePreferences = { transform -> prefsRepo.update(transform) },
                                     onBack = {
                                         openArticleId = null
+                                        lastOpened = null
                                         routeName = RouteNames.LIBRARY
                                     }
                                 )
                             }
-                        } else if (articles.isNotEmpty() && targetId == null) {
-                            routeName = RouteNames.LIBRARY
                         }
                     }
 
@@ -198,7 +227,7 @@ class MainActivity : AppCompatActivity() {
                         SettingsScreen(
                             preferences = prefs,
                             onLanguageSelected = { langPref ->
-                                prefsRepo.update { it.copy(languagePreference = langPref) }
+                                prefsRepo.updateNow { it.copy(languagePreference = langPref) }
                                 AppLocaleManager.apply(langPref)
                             },
                             onUpdatePreferences = { transform -> prefsRepo.update(transform) },
@@ -222,11 +251,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW) {
-            intent.data?.let { uri ->
-                incomingUriFlow.tryEmit(uri)
-            }
+        val uri: Uri? = when (intent?.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            else -> null
         }
+        if (uri != null && uri.scheme == "content") pendingUri.value = uri
+    }
+
+    private fun describeImportFailure(e: Throwable): String {
+        val reason = (e as? ImportFailure)?.reason
+        return getString(
+            when (reason) {
+                ImportFailure.Reason.ENCRYPTED -> R.string.import_error_encrypted
+                ImportFailure.Reason.ACCESS_DENIED -> R.string.import_error_access
+                ImportFailure.Reason.UNREADABLE -> R.string.import_error_unreadable
+                ImportFailure.Reason.TOO_LARGE -> R.string.import_error_too_large
+                ImportFailure.Reason.GENERIC, null -> R.string.library_import_error
+            }
+        )
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

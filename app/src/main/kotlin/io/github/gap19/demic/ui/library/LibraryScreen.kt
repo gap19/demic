@@ -1,6 +1,12 @@
 package io.github.gap19.demic.ui.library
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.semantics.Role
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,6 +89,7 @@ fun LibraryScreen(
     errorMessage: String?,
     onDismissError: () -> Unit,
     onImportClick: () -> Unit,
+    onCancelImport: () -> Unit,
     onLoadSampleClick: () -> Unit,
     onOpenArticle: (ArticleEntity) -> Unit,
     onUpdateStatus: (ArticleEntity, String) -> Unit,
@@ -103,6 +111,7 @@ fun LibraryScreen(
     }
 
     val filtered = remember(articles, searchQuery, activeFilter) {
+        val q = searchQuery.trim().lowercase()
         articles.filter { item ->
             val matchesStatus = when (activeFilter) {
                 LibraryFilter.ALL -> true
@@ -110,7 +119,6 @@ fun LibraryScreen(
                 LibraryFilter.UNREAD -> item.readingStatus == ArticleEntity.STATUS_UNREAD
                 LibraryFilter.COMPLETED -> item.readingStatus == ArticleEntity.STATUS_COMPLETED
             }
-            val q = searchQuery.trim().lowercase()
             val matchesQuery = q.isEmpty() ||
                 item.title.lowercase().contains(q) ||
                 item.authors.lowercase().contains(q)
@@ -326,12 +334,18 @@ fun LibraryScreen(
                         Text(
                             text = stringResource(
                                 R.string.library_importing_progress,
-                                importProgress.current.coerceAtLeast(1),
-                                importProgress.total.coerceAtLeast(1)
+                                (frac * 100f).roundToInt()
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        TextButton(onClick = onCancelImport) {
+                            Text(
+                                text = stringResource(R.string.action_cancel),
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
                     }
                 }
             }
@@ -369,8 +383,10 @@ private fun FilterTab(
 ) {
     Column(
         modifier = Modifier
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .defaultMinSize(minHeight = 48.dp)
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.Center
     ) {
         Text(
             text = label,
@@ -445,9 +461,12 @@ private fun ArticleListRow(
     onRequestDelete: () -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    val thumbBitmap = remember(article.coverThumbPath) {
-        article.coverThumbPath?.takeIf { File(it).isFile }?.let { path ->
-            BitmapFactory.decodeFile(path)?.asImageBitmap()
+    var thumbBitmap by remember(article.coverThumbPath) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(article.coverThumbPath) {
+        thumbBitmap = withContext(Dispatchers.IO) {
+            article.coverThumbPath?.takeIf { File(it).isFile }?.let { path ->
+                runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
+            }
         }
     }
 
@@ -466,9 +485,10 @@ private fun ArticleListRow(
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center
         ) {
-            if (thumbBitmap != null) {
+            val thumb = thumbBitmap
+            if (thumb != null) {
                 Image(
-                    bitmap = thumbBitmap,
+                    bitmap = thumb,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -505,7 +525,7 @@ private fun ArticleListRow(
             Spacer(modifier = Modifier.height(8.dp))
             val pct = (article.currentProgressRatio * 100f).roundToInt().coerceIn(0, 100)
             Text(
-                text = "${stringResource(R.string.library_pages_format, article.pageCount)}  |  " +
+                text = "${pluralStringResource(R.plurals.library_pages_format, article.pageCount, article.pageCount)}  |  " +
                     "${stringResource(R.string.library_columns_format, article.detectedColumns)}  |  " +
                     stringResource(R.string.library_progress_format, pct),
                 style = MaterialTheme.typography.bodySmall,
@@ -525,11 +545,11 @@ private fun ArticleListRow(
         Box {
             IconButton(
                 onClick = { menuOpen = true },
-                modifier = Modifier.size(32.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.MoreVert,
-                    contentDescription = null,
+                    contentDescription = stringResource(R.string.action_more_options),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }

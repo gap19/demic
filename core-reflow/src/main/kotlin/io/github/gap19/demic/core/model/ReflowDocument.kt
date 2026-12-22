@@ -17,7 +17,8 @@ data class DemicManifest(
     val figures: List<FigureAssetMeta>,
     val tables: List<TableAssetMeta>,
     val references: Map<String, ReferenceEntry>,
-    val paragraphAnchors: List<ParagraphAnchor>
+    val paragraphAnchors: List<ParagraphAnchor>,
+    val coverImageFile: String? = null
 )
 
 @Serializable
@@ -89,7 +90,11 @@ sealed class InlineSpan {
     data class Superscript(val text: String) : InlineSpan()
     data class Subscript(val text: String) : InlineSpan()
     data class MathVar(val text: String) : InlineSpan()
-    data class CitationLink(val text: String, val refIds: List<String>) : InlineSpan()
+    data class CitationLink(
+        val text: String,
+        val refIds: List<String>,
+        val superscript: Boolean = false
+    ) : InlineSpan()
     data class FigureRef(val text: String, val targetAssetId: String) : InlineSpan()
 }
 
@@ -116,7 +121,8 @@ sealed class ReflowBlock {
         override val sourcePage: Int,
         val imageFile: String,
         val equationNumber: String?,
-        val aspectRatio: Float
+        val aspectRatio: Float,
+        val widthEm: Float = 0f
     ) : ReflowBlock()
 
     data class Figure(
@@ -137,7 +143,8 @@ sealed class ReflowBlock {
         val caption: String,
         val headers: List<String>,
         val rows: List<List<String>>,
-        val fallbackImageFile: String
+        val fallbackImageFile: String,
+        val aspectRatio: Float = 0f
     ) : ReflowBlock()
 
     data class ReferenceItem(
@@ -145,7 +152,8 @@ sealed class ReflowBlock {
         override val sourcePage: Int,
         val refId: String,
         val label: String?,
-        val text: String
+        val text: String,
+        val yNorm: Float = -1f
     ) : ReflowBlock()
 }
 

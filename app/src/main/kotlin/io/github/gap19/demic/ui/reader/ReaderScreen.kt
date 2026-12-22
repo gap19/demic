@@ -5,7 +5,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Rect
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -19,7 +26,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +34,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,6 +43,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -51,6 +59,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -67,6 +76,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -78,21 +88,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.webkit.WebViewAssetLoader
 import io.github.gap19.demic.R
 import io.github.gap19.demic.core.model.DemicManifest
@@ -104,23 +119,37 @@ import io.github.gap19.demic.data.PaperTheme
 import io.github.gap19.demic.data.ReaderFontFamily
 import io.github.gap19.demic.data.ReaderPreferences
 import io.github.gap19.demic.data.ReadingFlowMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private data class PassageSelectionRequest(
     val anchorId: String,
     val pdfPage: Int,
-    val text: String
+    val text: String,
+    val startOffset: Int,
+    val endOffset: Int
 )
 
 private data class ZoomAssetRequest(
     val relPath: String,
     val caption: String
 )
+
+private sealed class ManifestState {
+    data object Loading : ManifestState()
+    data class Ready(val manifest: DemicManifest) : ManifestState()
+    data object Failed : ManifestState()
+}
+
+private const val ASSET_ORIGIN = "https://appassets.androidplatform.net"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -136,10 +165,19 @@ fun ReaderScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var manifest by remember(article.id) { mutableStateOf<DemicManifest?>(null) }
+    var manifestState by remember(article.id) { mutableStateOf<ManifestState>(ManifestState.Loading) }
+    var manifestReloadKey by remember(article.id) { mutableIntStateOf(0) }
+    var reprocessing by remember(article.id) { mutableStateOf(false) }
+    val manifest = (manifestState as? ManifestState.Ready)?.manifest
+    // Long-lived callbacks (JavaScript bridge, volume key collector) must read the latest values,
+    // not the ones captured during the first composition.
+    val latestManifest by rememberUpdatedState(manifest)
+    val latestPreferences by rememberUpdatedState(preferences)
+
     var currentChapterIndex by remember(article.id) { mutableIntStateOf(article.currentChapterIndex.coerceAtLeast(0)) }
     var pendingAnchor by remember(article.id) { mutableStateOf(article.currentAnchorId) }
-    var pendingProgress by remember(article.id) { mutableFloatStateOf(article.currentProgressRatio) }
+    var pendingCharOffset by remember(article.id) { mutableIntStateOf(article.currentCharOffset) }
+    var pendingProgress by remember(article.id) { mutableFloatStateOf(0f) }
 
     var chromeVisible by remember { mutableStateOf(false) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
@@ -147,43 +185,92 @@ fun ReaderScreen(
     var showSearchBar by remember { mutableStateOf(false) }
     var showOriginalPdf by remember { mutableStateOf(false) }
     var originalPdfTargetPage by remember { mutableIntStateOf(article.currentPdfPage) }
+    var textlessAutoOpened by remember(article.id) { mutableStateOf(false) }
 
     var activeCitations by remember { mutableStateOf<List<ReferenceEntry>>(emptyList()) }
     var activeSelection by remember { mutableStateOf<PassageSelectionRequest?>(null) }
     var activeZoomAsset by remember { mutableStateOf<ZoomAssetRequest?>(null) }
 
     var visiblePdfPage by remember(article.id) { mutableIntStateOf(article.currentPdfPage) }
-    var visibleProgress by remember(article.id) { mutableFloatStateOf(article.currentProgressRatio) }
-    var visibleAnchorId by remember(article.id) { mutableStateOf(article.currentAnchorId) }
+    var visibleProgress by remember(article.id) { mutableFloatStateOf(0f) }
     var remainingMinutes by remember { mutableIntStateOf(1) }
 
     var searchQuery by remember { mutableStateOf("") }
-    var searchCurrent by remember { mutableIntStateOf(0) }
-    var searchTotal by remember { mutableIntStateOf(0) }
+    var searchIndex by remember(article.id) { mutableStateOf<List<List<String>>?>(null) }
+    var searchCounts by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var localHit by remember { mutableIntStateOf(0) }
+    var localTotal by remember { mutableIntStateOf(0) }
+    var pendingSearchFocus by remember { mutableStateOf<String?>(null) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pageLoaded by remember { mutableStateOf(false) }
     var initialChapterDispatched by remember(article.id) { mutableStateOf(false) }
     var lastSavedSignature by remember(article.id) { mutableStateOf("") }
 
-    val annotations by repository.observeAnnotations(article.id).collectAsState(initial = emptyList())
+    // Remember the Flow itself: a new Flow per recomposition would re-query Room on every page turn
+    val annotationsFlow = remember(article.id) { repository.observeAnnotations(article.id) }
+    val annotations by annotationsFlow.collectAsState(initial = emptyList())
+
+    val isPdf = article.sourceFormat == "pdf"
+    val isTextlessPdf = manifest != null && isPdf &&
+        manifest.chapters.sumOf { it.wordCount } < maxOf(25, manifest.pageCount * 15)
+
+    fun runJs(script: String) {
+        webViewRef?.evaluateJavascript(script, null)
+    }
+
+    fun navigateToChapter(index: Int, anchor: String = "", charOffset: Int = 0, progress: Float = 0f) {
+        pendingAnchor = anchor
+        pendingCharOffset = charOffset
+        pendingProgress = progress
+        currentChapterIndex = index
+    }
+
+    fun jumpToAnchor(chapterIndex: Int, anchorId: String) {
+        if (chapterIndex != currentChapterIndex) {
+            navigateToChapter(chapterIndex, anchorId)
+        } else {
+            runJs("window.DemicReader && window.DemicReader.jumpToAnchor(${JSONObject.quote(anchorId)});")
+        }
+    }
+
+    fun nextChapterWithHits(counts: List<Int>, from: Int, direction: Int): Int? {
+        val n = counts.size
+        if (n == 0) return null
+        for (k in 1..n) {
+            val idx = ((from + direction * k) % n + n) % n
+            if (counts[idx] > 0) return idx
+        }
+        return null
+    }
 
     BackHandler(enabled = !showOriginalPdf && activeZoomAsset == null) {
         when {
             showSearchBar -> {
                 showSearchBar = false
                 searchQuery = ""
-                webViewRef?.evaluateJavascript("window.DemicReader && window.DemicReader.clearSearch();", null)
             }
-            chromeVisible -> {
-                chromeVisible = false
-            }
+            chromeVisible -> chromeVisible = false
             else -> onBack()
         }
     }
 
-    LaunchedEffect(article.id) {
-        manifest = repository.loadManifest(article)
+    LaunchedEffect(article.id, manifestReloadKey) {
+        manifestState = ManifestState.Loading
+        manifestState = try {
+            ManifestState.Ready(repository.loadManifest(article))
+        } catch (e: Exception) {
+            ManifestState.Failed
+        }
+    }
+
+    // Image-only PDFs: open the original pages directly instead of an empty reflow
+    LaunchedEffect(isTextlessPdf) {
+        if (isTextlessPdf && !textlessAutoOpened) {
+            textlessAutoOpened = true
+            originalPdfTargetPage = article.currentPdfPage
+            showOriginalPdf = true
+        }
     }
 
     val paperBg = Color(preferences.paperTheme.bgHex)
@@ -191,86 +278,92 @@ fun ReaderScreen(
     val paperMuted = Color(preferences.paperTheme.mutedHex)
     val paperAccent = Color(preferences.paperTheme.accentHex)
 
-    // Listen to physical volume button page turn events
-    LaunchedEffect(volumePageTurnEvents, preferences.flowMode, showOriginalPdf) {
+    LaunchedEffect(volumePageTurnEvents) {
         volumePageTurnEvents.collect { dir ->
-            if (!showOriginalPdf && preferences.flowMode == ReadingFlowMode.PAGINATED) {
-                val js = if (dir > 0) "window.DemicReader && window.DemicReader.nextPage();" else "window.DemicReader && window.DemicReader.prevPage();"
-                webViewRef?.evaluateJavascript(js, null)
+            if (!showOriginalPdf && activeZoomAsset == null && latestPreferences.flowMode == ReadingFlowMode.PAGINATED) {
+                runJs(if (dir > 0) "window.DemicReader && window.DemicReader.nextPage();" else "window.DemicReader && window.DemicReader.prevPage();")
             }
         }
     }
 
-    // Push live preferences to WebView only after initial chapter load completes
-    LaunchedEffect(preferences, pageLoaded, initialChapterDispatched) {
-        if (!pageLoaded || !initialChapterDispatched) return@LaunchedEffect
-        val wv = webViewRef ?: return@LaunchedEffect
-        val prefsJson = buildPrefsJson(preferences)
-        wv.evaluateJavascript("window.DemicReader && window.DemicReader.applyPreferences($prefsJson);", null)
+    // Screen readers must not reach the reflowed text hidden beneath full-screen overlays.
+    LaunchedEffect(showOriginalPdf, activeZoomAsset, webViewRef) {
+        webViewRef?.importantForAccessibility = if (showOriginalPdf || activeZoomAsset != null) {
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        } else {
+            View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        }
     }
 
-    // Load chapter HTML atomically with initial preferences to prevent layout race conditions
+    LaunchedEffect(preferences, pageLoaded, initialChapterDispatched) {
+        if (!pageLoaded || !initialChapterDispatched) return@LaunchedEffect
+        runJs("window.DemicReader && window.DemicReader.applyPreferences(${buildPrefsJson(preferences)});")
+    }
+
+    // Load the chapter atomically together with preferences, highlights and pending search
     LaunchedEffect(manifest, currentChapterIndex, pageLoaded) {
         val m = manifest ?: return@LaunchedEffect
         if (!pageLoaded) return@LaunchedEffect
-        val wv = webViewRef ?: return@LaunchedEffect
         val chapter = m.chapters.getOrNull(currentChapterIndex) ?: m.chapters.firstOrNull() ?: return@LaunchedEffect
         val rawHtml = repository.loadChapterHtml(article, chapter.htmlFile)
         val rewrittenHtml = rawHtml
-            .replace("src=\"assets/", "src=\"https://appassets.androidplatform.net/article/assets/")
-            .replace("data-zoom-src=\"assets/", "data-zoom-src=\"https://appassets.androidplatform.net/article/assets/")
+            .replace("src=\"assets/", "src=\"$ASSET_ORIGIN/article/assets/")
+            .replace("data-zoom-src=\"assets/", "data-zoom-src=\"$ASSET_ORIGIN/article/assets/")
+        val highlights = buildHighlightsJson(annotations.filter { it.chapterIndex == currentChapterIndex })
+        val activeQuery = if (showSearchBar && searchQuery.trim().length >= 2) searchQuery.trim() else ""
+        val focus = pendingSearchFocus ?: "none"
+        pendingSearchFocus = null
+        val effectiveProgress = if (!initialChapterDispatched && pendingProgress == 0f && article.currentProgressRatio > 0f) {
+            (article.currentProgressRatio * m.chapters.size - currentChapterIndex).coerceIn(0f, 1f)
+        } else {
+            pendingProgress
+        }
 
-        val chHighlights = buildHighlightsJson(annotations.filter { it.chapterIndex == currentChapterIndex })
-        val prefsJson = buildPrefsJson(preferences)
-        val escapedHtml = JSONObject.quote(rewrittenHtml)
-        val escapedAnchor = JSONObject.quote(pendingAnchor)
-        val escapedHl = JSONObject.quote(chHighlights)
-
-        wv.evaluateJavascript(
-            "window.DemicReader && window.DemicReader.loadChapter($escapedHtml, ${chapter.wordCount}, $pendingProgress, $escapedAnchor, $escapedHl, $prefsJson);",
+        webViewRef?.evaluateJavascript(
+            "window.DemicReader && window.DemicReader.loadChapter(" +
+                "${JSONObject.quote(rewrittenHtml)}, ${chapter.wordCount}, $effectiveProgress, " +
+                "${JSONObject.quote(pendingAnchor)}, $pendingCharOffset, ${JSONObject.quote(highlights)}, " +
+                "${buildPrefsJson(preferences)}, ${JSONObject.quote(activeQuery)}, ${JSONObject.quote(focus)});",
             null
-        )
+        ) ?: return@LaunchedEffect
         initialChapterDispatched = true
         pendingAnchor = ""
+        pendingCharOffset = 0
         pendingProgress = 0f
     }
 
-    // Re-apply highlights when user adds or deletes an annotation in the current chapter
-    LaunchedEffect(annotations, pageLoaded, currentChapterIndex) {
-        if (!pageLoaded) return@LaunchedEffect
-        val wv = webViewRef ?: return@LaunchedEffect
-        val chHighlights = buildHighlightsJson(annotations.filter { it.chapterIndex == currentChapterIndex })
-        val escapedHl = JSONObject.quote(chHighlights)
-        wv.evaluateJavascript("window.DemicReader && window.DemicReader.applyHighlights($escapedHl);", null)
+    LaunchedEffect(annotations, pageLoaded, currentChapterIndex, initialChapterDispatched) {
+        if (!pageLoaded || !initialChapterDispatched) return@LaunchedEffect
+        val hl = buildHighlightsJson(annotations.filter { it.chapterIndex == currentChapterIndex })
+        runJs("window.DemicReader && window.DemicReader.applyHighlights(${JSONObject.quote(hl)});")
     }
 
-    if (showOriginalPdf && article.sourceFormat == "pdf") {
-        OriginalPdfMirrorView(
-            pdfFile = File(article.localSourcePath),
-            initialPageIndex = originalPdfTargetPage,
-            pageCount = article.pageCount,
-            preferences = preferences,
-            onCloseToReflow = { chosenPage ->
-                showOriginalPdf = false
-                val m = manifest
-                if (m != null) {
-                    val anchor = m.paragraphAnchors.firstOrNull { it.sourcePage >= chosenPage }
-                        ?: m.paragraphAnchors.lastOrNull()
-                    if (anchor != null) {
-                        if (anchor.chapterIndex != currentChapterIndex) {
-                            pendingAnchor = anchor.anchorId
-                            currentChapterIndex = anchor.chapterIndex
-                        } else {
-                            webViewRef?.evaluateJavascript(
-                                "window.DemicReader && window.DemicReader.jumpToAnchor(${JSONObject.quote(anchor.anchorId)});",
-                                null
-                            )
-                        }
-                    }
-                }
+    // Document-wide search with typing debounce
+    LaunchedEffect(searchQuery, showSearchBar, manifest) {
+        val m = manifest ?: return@LaunchedEffect
+        val q = searchQuery.trim().lowercase(Locale.ROOT)
+        if (!showSearchBar || q.length < 2) {
+            searchCounts = emptyList()
+            localHit = 0
+            localTotal = 0
+            runJs("window.DemicReader && window.DemicReader.clearSearch();")
+            return@LaunchedEffect
+        }
+        delay(250)
+        val index = searchIndex ?: repository.loadSearchIndex(article, m).also { searchIndex = it }
+        val counts = withContext(Dispatchers.Default) { index.map { blocks -> blocks.sumOf { countOccurrences(it, q) } } }
+        searchCounts = counts
+        if (counts.getOrElse(currentChapterIndex) { 0 } > 0) {
+            runJs("window.DemicReader && window.DemicReader.search(${JSONObject.quote(q)}, 'first');")
+        } else {
+            val target = nextChapterWithHits(counts, currentChapterIndex, 1)
+            if (target != null && target != currentChapterIndex) {
+                pendingSearchFocus = "first"
+                navigateToChapter(target)
+            } else {
+                runJs("window.DemicReader && window.DemicReader.search(${JSONObject.quote(q)}, 'none');")
             }
-        )
-        return
+        }
     }
 
     val assetLoader = remember(article.cacheDirPath) {
@@ -283,32 +376,16 @@ fun ReaderScreen(
     val jsBridge = remember(article.id) {
         object {
             @JavascriptInterface
-            fun onViewportState(
-                pageIdx: Int,
-                totalPages: Int,
-                ratio: Float,
-                anchorId: String,
-                pdfPage: Int,
-                remMin: Int
-            ) {
+            fun onViewportState(pageIdx: Int, totalPages: Int, ratio: Float, anchorId: String, pdfPage: Int, charOffset: Int, remMin: Int) {
                 scope.launch {
                     visibleProgress = ratio.coerceIn(0f, 1f)
-                    visibleAnchorId = anchorId
                     visiblePdfPage = pdfPage.coerceAtLeast(0)
                     remainingMinutes = remMin.coerceAtLeast(1)
-                    val totalCh = manifest?.chapters?.size ?: 1
-                    val pctBucket = (ratio.coerceIn(0f, 1f) * 100f).roundToInt()
-                    val sig = "$currentChapterIndex|$anchorId|$pdfPage|$pctBucket"
-                    if (sig != lastSavedSignature) {
-                        lastSavedSignature = sig
-                        repository.saveReadingPosition(
-                            articleId = article.id,
-                            chapterIndex = currentChapterIndex,
-                            progressRatio = ratio,
-                            anchorId = anchorId,
-                            pdfPage = pdfPage,
-                            totalChapters = totalCh
-                        )
+                    val totalChapters = latestManifest?.chapters?.size ?: 1
+                    val signature = "$currentChapterIndex|$anchorId|$charOffset|$pdfPage|${(ratio * 100f).roundToInt()}"
+                    if (signature != lastSavedSignature) {
+                        lastSavedSignature = signature
+                        repository.saveReadingPosition(article.id, currentChapterIndex, ratio, anchorId, charOffset, pdfPage, totalChapters)
                     }
                 }
             }
@@ -316,444 +393,465 @@ fun ReaderScreen(
             @JavascriptInterface
             fun onBoundaryReached(direction: Int) {
                 scope.launch {
-                    val m = manifest ?: return@launch
+                    val m = latestManifest ?: return@launch
                     val next = currentChapterIndex + direction
-                    if (next in m.chapters.indices) {
-                        pendingAnchor = ""
-                        pendingProgress = if (direction < 0) 1f else 0f
-                        currentChapterIndex = next
-                    }
+                    if (next in m.chapters.indices) navigateToChapter(next, progress = if (direction < 0) 1f else 0f)
                 }
             }
 
             @JavascriptInterface
             fun onToggleChrome() {
-                scope.launch {
-                    chromeVisible = !chromeVisible
-                }
+                scope.launch { chromeVisible = !chromeVisible }
             }
 
             @JavascriptInterface
             fun onPinchFontSize(deltaSp: Int) {
-                scope.launch {
-                    onUpdatePreferences { cur ->
-                        cur.copy(fontSizeSp = (cur.fontSizeSp + deltaSp).coerceIn(13, 30))
-                    }
-                }
+                scope.launch { onUpdatePreferences { it.copy(fontSizeSp = (it.fontSizeSp + deltaSp).coerceIn(13, 30)) } }
             }
 
             @JavascriptInterface
             fun onCitationTap(refIdsCsv: String) {
                 scope.launch {
-                    val m = manifest ?: return@launch
-                    val list = refIdsCsv.split(',')
-                        .mapNotNull { id -> m.references[id.trim()] }
-                    if (list.isNotEmpty()) {
-                        activeCitations = list
-                    }
+                    val m = latestManifest ?: return@launch
+                    val list = refIdsCsv.split(',').mapNotNull { m.references[it.trim()] }
+                    if (list.isNotEmpty()) activeCitations = list
                 }
             }
 
             @JavascriptInterface
             fun onAssetRefTap(assetId: String) {
                 scope.launch {
-                    val m = manifest ?: return@launch
-                    val fig = m.figures.firstOrNull { it.id == assetId }
-                    if (fig != null) {
-                        activeZoomAsset = ZoomAssetRequest(fig.imageFile, fig.caption)
+                    val m = latestManifest ?: return@launch
+                    m.figures.firstOrNull { it.id == assetId }?.let {
+                        activeZoomAsset = ZoomAssetRequest(it.imageFile, it.caption)
                         return@launch
                     }
-                    val tbl = m.tables.firstOrNull { it.id == assetId }
-                    if (tbl != null) {
-                        activeZoomAsset = ZoomAssetRequest(tbl.imageFile, tbl.caption)
-                    }
+                    m.tables.firstOrNull { it.id == assetId }?.let { activeZoomAsset = ZoomAssetRequest(it.imageFile, it.caption) }
                 }
             }
 
             @JavascriptInterface
             fun onAssetZoom(srcUrl: String, caption: String) {
                 scope.launch {
-                    val rel = srcUrl.substringAfter("/article/", srcUrl)
-                    activeZoomAsset = ZoomAssetRequest(rel, caption)
+                    val rel = srcUrl.substringAfter("/article/", "")
+                    if (rel.isNotEmpty() && resolveInside(File(article.cacheDirPath), rel) != null) {
+                        activeZoomAsset = ZoomAssetRequest(rel, caption)
+                    }
                 }
             }
 
             @JavascriptInterface
-            fun onPassageAction(anchorId: String, pdfPage: Int, selectedText: String) {
+            fun onSelectionAction(kind: String, anchorId: String, pdfPage: Int, text: String, start: Int, end: Int) {
                 scope.launch {
-                    activeSelection = PassageSelectionRequest(anchorId, pdfPage, selectedText)
+                    if (kind == "original" && isPdf) {
+                        originalPdfTargetPage = pdfPage
+                        showOriginalPdf = true
+                    } else if (kind == "highlight") {
+                        activeSelection = PassageSelectionRequest(anchorId, pdfPage, text, start, end)
+                    }
                 }
             }
 
             @JavascriptInterface
             fun onSearchResults(currentIdx: Int, totalCount: Int) {
                 scope.launch {
-                    searchCurrent = currentIdx
-                    searchTotal = totalCount
+                    localHit = currentIdx
+                    localTotal = totalCount
+                }
+            }
+
+            @JavascriptInterface
+            fun onSearchBoundary(direction: Int) {
+                scope.launch {
+                    val target = nextChapterWithHits(searchCounts, currentChapterIndex, direction) ?: return@launch
+                    if (target == currentChapterIndex) {
+                        runJs("window.DemicReader && window.DemicReader.focusSearchEdge('${if (direction > 0) "first" else "last"}');")
+                    } else {
+                        pendingSearchFocus = if (direction > 0) "first" else "last"
+                        navigateToChapter(target)
+                    }
                 }
             }
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(paperBg)
-    ) {
-        val totalChapters = manifest?.chapters?.size ?: 1
-        val overallPct = (((currentChapterIndex + visibleProgress) / totalChapters.coerceAtLeast(1)) * 100f)
-            .roundToInt()
-            .coerceIn(0, 100)
+    val highlightLabel = stringResource(R.string.action_highlight)
+    val originalLabel = stringResource(R.string.reader_original_pdf)
+    val totalChapters = manifest?.chapters?.size ?: 1
+    val overallPct = (((currentChapterIndex + visibleProgress) / totalChapters.coerceAtLeast(1)) * 100f).roundToInt().coerceIn(0, 100)
 
-        Column(
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-        ) {
-            AndroidView(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = false
-                        settings.blockNetworkLoads = true
-                        settings.blockNetworkImage = true
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                        settings.builtInZoomControls = false
-                        settings.displayZoomControls = false
-
-                        addJavascriptInterface(jsBridge, "DemicBridge")
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldInterceptRequest(
-                                view: WebView,
-                                request: WebResourceRequest
-                            ): WebResourceResponse? {
-                                return assetLoader.shouldInterceptRequest(request.url)
-                            }
-
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView,
-                                request: WebResourceRequest
-                            ): Boolean = true
-
-                            override fun onPageFinished(view: WebView, url: String) {
-                                pageLoaded = true
-                            }
-                        }
-                        loadUrl("https://appassets.androidplatform.net/assets/reader/reader.html")
-                        webViewRef = this
-                    }
-                }
-            )
-
-            // Dedicated minimal Kindle-style footer that never overlaps body text
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.reader_footer_page_format, visiblePdfPage + 1, article.pageCount.coerceAtLeast(1)),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = paperMuted.copy(alpha = 0.85f)
-                )
-                Text(
-                    text = "$overallPct%  |  ${stringResource(R.string.reader_footer_minutes_format, remainingMinutes)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = paperMuted.copy(alpha = 0.85f)
-                )
-            }
-        }
-
-        DisposableEffect(Unit) {
-            onDispose {
-                webViewRef?.destroy()
-                webViewRef = null
-            }
-        }
-
-        // PaperLight grain + warm amber layer (non-intercepting)
-        PaperLightOverlay(
-            warmthLevel = preferences.warmthLevel,
-            paperGrainLevel = preferences.paperGrainLevel
-        )
-
-        // Minimal editorial top chrome shown on center tap
-        AnimatedVisibility(
-            visible = chromeVisible || showSearchBar,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter)
+                .background(paperBg)
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .background(paperBg.copy(alpha = 0.97f))
+                    .fillMaxSize()
                     .statusBarsPadding()
-            ) {
-                if (showSearchBar) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = {
-                            showSearchBar = false
-                            searchQuery = ""
-                            webViewRef?.evaluateJavascript("window.DemicReader && window.DemicReader.clearSearch();", null)
-                        }) {
-                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close), tint = paperFg)
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { q ->
-                                searchQuery = q
-                                webViewRef?.evaluateJavascript("window.DemicReader && window.DemicReader.search(${JSONObject.quote(q)});", null)
-                            },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = paperFg),
-                            cursorBrush = SolidColor(paperFg),
-                            modifier = Modifier.weight(1f),
-                            decorationBox = { inner ->
-                                Box {
-                                    if (searchQuery.isEmpty()) {
-                                        Text(
-                                            text = stringResource(R.string.reader_search_hint),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = paperMuted
-                                        )
-                                    }
-                                    inner()
-                                }
-                            }
-                        )
-                        if (searchQuery.length >= 2) {
-                            Text(
-                                text = if (searchTotal > 0) {
-                                    stringResource(R.string.reader_search_matches, searchCurrent, searchTotal)
-                                } else {
-                                    stringResource(R.string.reader_search_no_matches)
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = paperMuted
-                            )
-                            IconButton(onClick = {
-                                webViewRef?.evaluateJavascript("window.DemicReader && window.DemicReader.prevSearchHit();", null)
-                            }) {
-                                Icon(Icons.Default.KeyboardArrowUp, contentDescription = null, tint = paperFg)
-                            }
-                            IconButton(onClick = {
-                                webViewRef?.evaluateJavascript("window.DemicReader && window.DemicReader.nextSearchHit();", null)
-                            }) {
-                                Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = paperFg)
-                            }
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = paperFg)
-                        }
-                        Text(
-                            text = article.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = paperFg,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = { showSearchBar = true }) {
-                            Icon(Icons.Default.Search, contentDescription = stringResource(R.string.action_search), tint = paperFg)
-                        }
-                        if (article.sourceFormat == "pdf") {
-                            IconButton(onClick = {
-                                originalPdfTargetPage = visiblePdfPage
-                                showOriginalPdf = true
-                            }) {
-                                Icon(Icons.Default.Description, contentDescription = stringResource(R.string.reader_original_pdf), tint = paperFg)
-                            }
-                        }
-                        IconButton(onClick = { showNavigationSheet = true }) {
-                            Icon(Icons.AutoMirrored.Filled.List, contentDescription = stringResource(R.string.reader_contents), tint = paperFg)
-                        }
-                        IconButton(onClick = { showAppearanceSheet = true }) {
-                            Icon(Icons.Default.FormatSize, contentDescription = stringResource(R.string.reader_typography), tint = paperFg)
-                        }
-                    }
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = paperFg.copy(alpha = 0.14f))
-            }
-        }
-
-        // Bottom chapter/progress scrub bar shown when chrome is active
-        AnimatedVisibility(
-            visible = chromeVisible && !showSearchBar,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(paperBg.copy(alpha = 0.97f))
                     .navigationBarsPadding()
             ) {
-                HorizontalDivider(thickness = 0.5.dp, color = paperFg.copy(alpha = 0.14f))
-                Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
-                    Slider(
-                        value = visibleProgress,
-                        onValueChange = { r ->
-                            visibleProgress = r
-                            webViewRef?.evaluateJavascript("window.DemicReader && window.DemicReader.jumpToProgress($r);", null)
+                AndroidView(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    factory = { ctx ->
+                        ReaderWebView(ctx).apply {
+                            // Without explicit MATCH_PARENT, AndroidView measures the WebView as WRAP_CONTENT,
+                            // which collapses the CSS viewport height (100vh) to zero and breaks pagination.
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = false
+                            settings.blockNetworkLoads = true
+                            // blockNetworkImage is deliberately left off: it also suppresses images served by
+                            // WebViewAssetLoader from the local https://appassets.androidplatform.net origin.
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                            settings.builtInZoomControls = false
+                            settings.displayZoomControls = false
+                            selectionLabels = highlightLabel to (if (isPdf) originalLabel else null)
+                            addJavascriptInterface(jsBridge, "DemicBridge")
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
+                                    assetLoader.shouldInterceptRequest(request.url)
+                                        ?: WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+
+                                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
+
+                                override fun onPageFinished(view: WebView, url: String) {
+                                    pageLoaded = true
+                                }
+                            }
+                            val query = "theme=${preferences.paperTheme.cssKey}&font=${preferences.fontFamily.cssKey}&mode=${preferences.flowMode.cssKey}"
+                            loadUrl("$ASSET_ORIGIN/assets/reader/reader.html?$query")
+                            webViewRef = this
+                        }
+                    },
+                    update = { view ->
+                        view.selectionLabels = highlightLabel to (if (isPdf) originalLabel else null)
+                    }
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isPdf) {
+                            stringResource(R.string.reader_footer_page_format, visiblePdfPage + 1, article.pageCount.coerceAtLeast(1))
+                        } else {
+                            stringResource(R.string.reader_footer_section_format, currentChapterIndex + 1, totalChapters)
                         },
-                        colors = SliderDefaults.colors(
-                            thumbColor = paperAccent,
-                            activeTrackColor = paperAccent,
-                            inactiveTrackColor = paperFg.copy(alpha = 0.16f)
-                        )
+                        style = MaterialTheme.typography.bodySmall,
+                        color = paperMuted.copy(alpha = 0.85f)
                     )
-                    if (totalChapters > 1) {
+                    Text(
+                        text = "$overallPct%  |  ${stringResource(R.string.reader_footer_minutes_format, remainingMinutes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = paperMuted.copy(alpha = 0.85f)
+                    )
+                }
+            }
+
+            DisposableEffect(Unit) {
+                onDispose {
+                    webViewRef?.destroy()
+                    webViewRef = null
+                }
+            }
+
+            PaperLightOverlay(warmthLevel = preferences.warmthLevel, paperGrainLevel = preferences.paperGrainLevel)
+
+            when (manifestState) {
+                ManifestState.Loading -> CircularProgressIndicator(
+                    color = paperFg,
+                    strokeWidth = 1.5.dp,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+                ManifestState.Failed -> ReaderErrorPanel(
+                    paperBg = paperBg,
+                    paperFg = paperFg,
+                    reprocessing = reprocessing,
+                    onBack = onBack,
+                    onReprocess = {
+                        reprocessing = true
+                        scope.launch {
+                            try {
+                                val refreshed = repository.reprocessArticle(article) { _, _ -> }
+                                searchIndex = null
+                                initialChapterDispatched = false
+                                navigateToChapter(
+                                    index = refreshed.currentChapterIndex,
+                                    anchor = refreshed.currentAnchorId,
+                                    charOffset = refreshed.currentCharOffset
+                                )
+                                manifestReloadKey++
+                            } catch (_: Exception) {
+                                manifestState = ManifestState.Failed
+                            } finally {
+                                reprocessing = false
+                            }
+                        }
+                    }
+                )
+                is ManifestState.Ready -> Unit
+            }
+
+            AnimatedVisibility(
+                visible = chromeVisible || showSearchBar,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(paperBg.copy(alpha = 0.97f))
+                        .statusBarsPadding()
+                ) {
+                    if (showSearchBar) {
+                        val globalTotal = if (searchCounts.isNotEmpty()) searchCounts.sum() else localTotal
+                        val globalCurrent = if (localHit > 0 && searchCounts.isNotEmpty()) {
+                            searchCounts.take(currentChapterIndex).sum() + localHit
+                        } else {
+                            localHit
+                        }
+                        val searchFocus = remember { FocusRequester() }
+                        LaunchedEffect(Unit) { searchFocus.requestFocus() }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            TextButton(
-                                onClick = {
-                                    if (currentChapterIndex > 0) {
-                                        pendingAnchor = ""
-                                        pendingProgress = 0f
-                                        currentChapterIndex--
+                            IconButton(onClick = {
+                                showSearchBar = false
+                                searchQuery = ""
+                            }) {
+                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close), tint = paperFg)
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = paperFg),
+                                cursorBrush = SolidColor(paperFg),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(searchFocus),
+                                decorationBox = { inner ->
+                                    Box {
+                                        if (searchQuery.isEmpty()) {
+                                            Text(stringResource(R.string.reader_search_hint), style = MaterialTheme.typography.bodyMedium, color = paperMuted)
+                                        }
+                                        inner()
                                     }
-                                },
-                                enabled = currentChapterIndex > 0
-                            ) {
-                                Text(stringResource(R.string.reader_chapter_prev), color = paperFg)
+                                }
+                            )
+                            if (searchQuery.trim().length >= 2) {
+                                Text(
+                                    text = if (globalTotal > 0) {
+                                        stringResource(R.string.reader_search_matches, globalCurrent, globalTotal)
+                                    } else {
+                                        stringResource(R.string.reader_search_no_matches)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = paperMuted
+                                )
+                                IconButton(onClick = { runJs("window.DemicReader && window.DemicReader.prevSearchHit();") }) {
+                                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = stringResource(R.string.reader_search_prev), tint = paperFg)
+                                }
+                                IconButton(onClick = { runJs("window.DemicReader && window.DemicReader.nextSearchHit();") }) {
+                                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = stringResource(R.string.reader_search_next), tint = paperFg)
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = paperFg)
                             }
                             Text(
-                                text = "${currentChapterIndex + 1} / $totalChapters",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = paperMuted
+                                text = article.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = paperFg,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
-                            TextButton(
-                                onClick = {
-                                    if (currentChapterIndex + 1 < totalChapters) {
-                                        pendingAnchor = ""
-                                        pendingProgress = 0f
-                                        currentChapterIndex++
-                                    }
-                                },
-                                enabled = currentChapterIndex + 1 < totalChapters
+                            IconButton(onClick = { showSearchBar = true }) {
+                                Icon(Icons.Default.Search, contentDescription = stringResource(R.string.action_search), tint = paperFg)
+                            }
+                            if (isPdf) {
+                                IconButton(onClick = {
+                                    originalPdfTargetPage = visiblePdfPage
+                                    showOriginalPdf = true
+                                }) {
+                                    Icon(Icons.Default.Description, contentDescription = stringResource(R.string.reader_original_pdf), tint = paperFg)
+                                }
+                            }
+                            IconButton(onClick = { showNavigationSheet = true }, enabled = manifest != null) {
+                                Icon(Icons.AutoMirrored.Filled.List, contentDescription = stringResource(R.string.reader_contents), tint = paperFg)
+                            }
+                            IconButton(onClick = { showAppearanceSheet = true }) {
+                                Icon(Icons.Default.FormatSize, contentDescription = stringResource(R.string.reader_typography), tint = paperFg)
+                            }
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = paperFg.copy(alpha = 0.14f))
+                }
+            }
+
+            AnimatedVisibility(
+                visible = chromeVisible && !showSearchBar,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(paperBg.copy(alpha = 0.97f))
+                        .navigationBarsPadding()
+                ) {
+                    HorizontalDivider(thickness = 0.5.dp, color = paperFg.copy(alpha = 0.14f))
+                    Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
+                        Slider(
+                            value = visibleProgress,
+                            onValueChange = { visibleProgress = it },
+                            onValueChangeFinished = {
+                                runJs("window.DemicReader && window.DemicReader.jumpToProgress($visibleProgress);")
+                            },
+                            colors = SliderDefaults.colors(
+                                thumbColor = paperAccent,
+                                activeTrackColor = paperAccent,
+                                inactiveTrackColor = paperFg.copy(alpha = 0.16f)
+                            )
+                        )
+                        if (totalChapters > 1) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(stringResource(R.string.reader_chapter_next), color = paperFg)
+                                TextButton(
+                                    onClick = { if (currentChapterIndex > 0) navigateToChapter(currentChapterIndex - 1) },
+                                    enabled = currentChapterIndex > 0
+                                ) {
+                                    Text(stringResource(R.string.reader_chapter_prev), color = paperFg)
+                                }
+                                Text("${currentChapterIndex + 1} / $totalChapters", style = MaterialTheme.typography.bodySmall, color = paperMuted)
+                                TextButton(
+                                    onClick = { if (currentChapterIndex + 1 < totalChapters) navigateToChapter(currentChapterIndex + 1) },
+                                    enabled = currentChapterIndex + 1 < totalChapters
+                                ) {
+                                    Text(stringResource(R.string.reader_chapter_next), color = paperFg)
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
 
-    // Appearance and PaperLight Bottom Sheet
-    if (showAppearanceSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showAppearanceSheet = false },
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            AppearanceBottomSheetContent(
+        // The original PDF mirror is an overlay, so the reader WebView keeps its state underneath
+        if (showOriginalPdf && isPdf) {
+            OriginalPdfMirrorView(
+                pdfFile = File(article.localSourcePath),
+                initialPageIndex = originalPdfTargetPage,
+                pageCount = article.pageCount,
                 preferences = preferences,
-                onUpdate = onUpdatePreferences
+                volumePageTurnEvents = volumePageTurnEvents,
+                notice = if (isTextlessPdf) stringResource(R.string.reader_scanned_notice) else null,
+                showReflowAction = !isTextlessPdf,
+                onCloseToReflow = { chosenPage ->
+                    showOriginalPdf = false
+                    if (isTextlessPdf) {
+                        onBack()
+                        return@OriginalPdfMirrorView
+                    }
+                    val m = manifest ?: return@OriginalPdfMirrorView
+                    val anchor = m.paragraphAnchors.firstOrNull { it.sourcePage >= chosenPage } ?: m.paragraphAnchors.lastOrNull()
+                    if (anchor != null && chosenPage != visiblePdfPage) jumpToAnchor(anchor.chapterIndex, anchor.anchorId)
+                }
             )
         }
-    }
 
-    // Navigation Sheet (Sections, Figures & Tables, Notes + Markdown export)
-    if (showNavigationSheet) {
-        val m = manifest
-        if (m != null) {
-            ModalBottomSheet(
-                onDismissRequest = { showNavigationSheet = false },
-                containerColor = MaterialTheme.colorScheme.surface
-            ) {
-                NavigationBottomSheetContent(
-                    manifest = m,
-                    annotations = annotations,
-                    onJumpToAnchor = { chIdx, anchorId ->
-                        showNavigationSheet = false
-                        chromeVisible = false
-                        if (chIdx != currentChapterIndex) {
-                            pendingAnchor = anchorId
-                            currentChapterIndex = chIdx
-                        } else {
-                            webViewRef?.evaluateJavascript(
-                                "window.DemicReader && window.DemicReader.jumpToAnchor(${JSONObject.quote(anchorId)});",
-                                null
-                            )
-                        }
-                    },
-                    onOpenAsset = { relPath, caption ->
-                        showNavigationSheet = false
-                        activeZoomAsset = ZoomAssetRequest(relPath, caption)
-                    },
-                    onDeleteAnnotation = { annId ->
-                        scope.launch { repository.deleteAnnotation(annId) }
-                    },
-                    onExportMarkdown = {
-                        scope.launch {
-                            val md = repository.exportNotesMarkdown(article)
-                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, article.title)
-                                putExtra(Intent.EXTRA_TEXT, md)
-                            }
-                            context.startActivity(Intent.createChooser(sendIntent, null))
-                        }
-                    }
-                )
+        activeZoomAsset?.let { asset ->
+            val file = resolveInside(File(article.cacheDirPath), asset.relPath)
+            if (file != null) {
+                ZoomableAssetOverlay(imageFile = file, caption = asset.caption, preferences = preferences, onDismiss = { activeZoomAsset = null })
+            } else {
+                activeZoomAsset = null
             }
         }
     }
 
-    // Interactive Bibliographic Citation Sheet
+    if (showAppearanceSheet) {
+        ModalBottomSheet(onDismissRequest = { showAppearanceSheet = false }, containerColor = MaterialTheme.colorScheme.surface) {
+            AppearanceBottomSheetContent(preferences = preferences, onUpdate = onUpdatePreferences)
+        }
+    }
+
+    if (showNavigationSheet && manifest != null) {
+        ModalBottomSheet(onDismissRequest = { showNavigationSheet = false }, containerColor = MaterialTheme.colorScheme.surface) {
+            NavigationBottomSheetContent(
+                manifest = manifest,
+                annotations = annotations,
+                onJumpToAnchor = { chIdx, anchorId ->
+                    showNavigationSheet = false
+                    chromeVisible = false
+                    jumpToAnchor(chIdx, anchorId)
+                },
+                onOpenAsset = { relPath, caption ->
+                    showNavigationSheet = false
+                    activeZoomAsset = ZoomAssetRequest(relPath, caption)
+                },
+                onDeleteAnnotation = { annId -> scope.launch { repository.deleteAnnotation(annId) } },
+                onExportMarkdown = {
+                    scope.launch {
+                        val md = repository.exportNotesMarkdown(article)
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, article.title)
+                            putExtra(Intent.EXTRA_TEXT, md)
+                        }
+                        context.startActivity(Intent.createChooser(sendIntent, null))
+                    }
+                }
+            )
+        }
+    }
+
     if (activeCitations.isNotEmpty()) {
-        ModalBottomSheet(
-            onDismissRequest = { activeCitations = emptyList() },
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
+        ModalBottomSheet(onDismissRequest = { activeCitations = emptyList() }, containerColor = MaterialTheme.colorScheme.surface) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 8.dp)
                     .navigationBarsPadding()
             ) {
-                Text(
-                    text = stringResource(R.string.citation_sheet_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Text(stringResource(R.string.citation_sheet_title), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                 Spacer(modifier = Modifier.height(10.dp))
                 HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
                 Spacer(modifier = Modifier.height(10.dp))
                 for (ref in activeCitations) {
-                    Text(
-                        text = ref.rawText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Text(ref.rawText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -761,29 +859,17 @@ fun ReaderScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = stringResource(R.string.panel_page_tag, ref.sourcePage + 1),
+                            stringResource(R.string.panel_page_tag, ref.sourcePage + 1),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         TextButton(onClick = {
-                            val targetAnchor = ref.anchorId
-                            val chIdx = manifest?.paragraphAnchors?.firstOrNull { it.anchorId == targetAnchor }?.chapterIndex
+                            val chIdx = manifest?.paragraphAnchors?.firstOrNull { it.anchorId == ref.anchorId }?.chapterIndex
                                 ?: (manifest?.chapters?.lastIndex ?: 0)
                             activeCitations = emptyList()
-                            if (chIdx != currentChapterIndex) {
-                                pendingAnchor = targetAnchor
-                                currentChapterIndex = chIdx
-                            } else {
-                                webViewRef?.evaluateJavascript(
-                                    "window.DemicReader && window.DemicReader.jumpToAnchor(${JSONObject.quote(targetAnchor)});",
-                                    null
-                                )
-                            }
+                            jumpToAnchor(chIdx, ref.anchorId)
                         }) {
-                            Text(
-                                text = stringResource(R.string.citation_jump_references),
-                                color = MaterialTheme.colorScheme.secondary
-                            )
+                            Text(stringResource(R.string.citation_jump_references), color = MaterialTheme.colorScheme.secondary)
                         }
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
@@ -793,15 +879,11 @@ fun ReaderScreen(
         }
     }
 
-    // Passage Highlight, Note, Copy, and Original PDF Jump Sheet
     activeSelection?.let { sel ->
-        ModalBottomSheet(
-            onDismissRequest = { activeSelection = null },
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
+        ModalBottomSheet(onDismissRequest = { activeSelection = null }, containerColor = MaterialTheme.colorScheme.surface) {
             PassageActionSheetContent(
                 selection = sel,
-                canOpenOriginalPdf = article.sourceFormat == "pdf",
+                canOpenOriginalPdf = isPdf,
                 onSaveHighlight = { colorKey, note ->
                     scope.launch {
                         repository.addAnnotation(
@@ -811,7 +893,9 @@ fun ReaderScreen(
                             pdfPage = sel.pdfPage,
                             selectedText = sel.text,
                             noteText = note,
-                            colorKey = colorKey
+                            colorKey = colorKey,
+                            startOffset = sel.startOffset,
+                            endOffset = sel.endOffset
                         )
                     }
                     activeSelection = null
@@ -829,15 +913,104 @@ fun ReaderScreen(
             )
         }
     }
+}
 
-    // High-resolution Zoomable Figure / Equation / Table Viewer
-    activeZoomAsset?.let { asset ->
-        ZoomableAssetOverlay(
-            imageFile = File(article.cacheDirPath, asset.relPath),
-            caption = asset.caption,
-            preferences = preferences,
-            onDismiss = { activeZoomAsset = null }
-        )
+/** Resolves a relative asset path and rejects anything that escapes the article cache. */
+private fun resolveInside(root: File, relPath: String): File? {
+    return try {
+        val base = root.canonicalFile
+        val candidate = File(base, relPath).canonicalFile
+        if (candidate.path.startsWith(base.path + File.separator) && candidate.isFile) candidate else null
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun countOccurrences(text: String, query: String): Int {
+    if (query.isEmpty()) return 0
+    var count = 0
+    var idx = text.indexOf(query)
+    while (idx >= 0) {
+        count++
+        idx = text.indexOf(query, idx + query.length)
+    }
+    return count
+}
+
+/**
+ * WebView that adds "Highlight" and "Original PDF" actions to the native text selection
+ * toolbar, replacing the previous custom long-press menu that competed with it.
+ */
+private class ReaderWebView(context: Context) : WebView(context) {
+    var selectionLabels: Pair<String, String?> = "" to null
+
+    override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? =
+        super.startActionMode(callback?.let { wrap(it) }, type)
+
+    override fun startActionMode(callback: ActionMode.Callback?): ActionMode? =
+        super.startActionMode(callback?.let { wrap(it) })
+
+    private fun wrap(delegate: ActionMode.Callback): ActionMode.Callback = object : ActionMode.Callback2() {
+        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+            val created = delegate.onCreateActionMode(mode, menu)
+            if (selectionLabels.first.isNotEmpty()) menu.add(Menu.NONE, ID_HIGHLIGHT, 0, selectionLabels.first)
+            selectionLabels.second?.let { menu.add(Menu.NONE, ID_ORIGINAL, 1, it) }
+            return created
+        }
+
+        override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = delegate.onPrepareActionMode(mode, menu)
+
+        override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean = when (item.itemId) {
+            ID_HIGHLIGHT -> {
+                evaluateJavascript("window.DemicReader && window.DemicReader.captureSelection('highlight');") { mode.finish() }
+                true
+            }
+            ID_ORIGINAL -> {
+                evaluateJavascript("window.DemicReader && window.DemicReader.captureSelection('original');") { mode.finish() }
+                true
+            }
+            else -> delegate.onActionItemClicked(mode, item)
+        }
+
+        override fun onDestroyActionMode(mode: ActionMode) = delegate.onDestroyActionMode(mode)
+
+        override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+            if (delegate is ActionMode.Callback2) delegate.onGetContentRect(mode, view, outRect) else super.onGetContentRect(mode, view, outRect)
+        }
+    }
+
+    companion object {
+        private const val ID_HIGHLIGHT = Menu.FIRST + 4100
+        private const val ID_ORIGINAL = Menu.FIRST + 4101
+    }
+}
+
+@Composable
+private fun ReaderErrorPanel(
+    paperBg: Color,
+    paperFg: Color,
+    reprocessing: Boolean,
+    onBack: () -> Unit,
+    onReprocess: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(paperBg)
+            .blockUnderlyingTouches()
+            .padding(horizontal = 28.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(stringResource(R.string.reader_load_error), style = MaterialTheme.typography.titleMedium, color = paperFg)
+        Spacer(modifier = Modifier.height(18.dp))
+        if (reprocessing) {
+            CircularProgressIndicator(color = paperFg, strokeWidth = 1.5.dp)
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(onClick = onReprocess, shape = RoundedCornerShape(4.dp)) { Text(stringResource(R.string.reader_reprocess)) }
+                OutlinedButton(onClick = onBack, shape = RoundedCornerShape(4.dp)) { Text(stringResource(R.string.action_back), color = paperFg) }
+            }
+        }
     }
 }
 
@@ -853,30 +1026,26 @@ private fun AppearanceBottomSheetContent(
             .padding(horizontal = 20.dp, vertical = 8.dp)
             .navigationBarsPadding()
     ) {
-        Text(
-            text = stringResource(R.string.appearance_paper_theme),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Text(stringResource(R.string.appearance_paper_theme), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(modifier = Modifier.height(10.dp))
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val labels = mapOf(
-                PaperTheme.CREAM to stringResource(R.string.theme_cream),
-                PaperTheme.SEPIA to stringResource(R.string.theme_sepia),
-                PaperTheme.EINK to stringResource(R.string.theme_eink),
-                PaperTheme.NIGHT to stringResource(R.string.theme_night),
-                PaperTheme.WHITE to stringResource(R.string.theme_white)
-            )
+        val labels = mapOf(
+            PaperTheme.CREAM to stringResource(R.string.theme_cream),
+            PaperTheme.SEPIA to stringResource(R.string.theme_sepia),
+            PaperTheme.EINK to stringResource(R.string.theme_eink),
+            PaperTheme.NIGHT to stringResource(R.string.theme_night),
+            PaperTheme.WHITE to stringResource(R.string.theme_white)
+        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PaperTheme.entries.forEach { theme ->
                 val selected = preferences.paperTheme == theme
+                val label = labels[theme].orEmpty()
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clickable { onUpdate { it.copy(paperTheme = theme) } },
+                        .heightIn(min = 48.dp)
+                        .selectable(selected = selected, role = Role.RadioButton) { onUpdate { it.copy(paperTheme = theme) } }
+                        .semantics { contentDescription = label },
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Box(
@@ -887,12 +1056,7 @@ private fun AppearanceBottomSheetContent(
                             .background(Color(theme.bgHex)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "Aa",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color(theme.fgHex),
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                        )
+                        Text("Aa", style = MaterialTheme.typography.labelMedium, color = Color(theme.fgHex), fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Box(
@@ -903,7 +1067,7 @@ private fun AppearanceBottomSheetContent(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = labels[theme].orEmpty().substringBefore(' '),
+                        text = label.substringBefore(' '),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -923,7 +1087,6 @@ private fun AppearanceBottomSheetContent(
             range = 0f..1f,
             onChange = { v -> onUpdate { it.copy(warmthLevel = v) } }
         )
-
         LabeledSlider(
             label = "${stringResource(R.string.appearance_paper_grain)} (${((preferences.paperGrainLevel / 0.08f) * 100).roundToInt()}%)",
             value = preferences.paperGrainLevel,
@@ -936,11 +1099,7 @@ private fun AppearanceBottomSheetContent(
         } else {
             "${stringResource(R.string.appearance_brightness)} (${(preferences.customBrightness * 100).roundToInt()}%)"
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             Text(brightLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (preferences.customBrightness >= 0f) {
                 TextButton(onClick = { onUpdate { it.copy(customBrightness = -1f) } }) {
@@ -958,28 +1117,22 @@ private fun AppearanceBottomSheetContent(
         HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
         Spacer(modifier = Modifier.height(14.dp))
 
-        Text(
-            text = stringResource(R.string.appearance_font_family),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Text(stringResource(R.string.appearance_font_family), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(modifier = Modifier.height(8.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             ReaderFontFamily.entries.forEach { family ->
                 val sel = preferences.fontFamily == family
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onUpdate { it.copy(fontFamily = family) } }
-                        .padding(vertical = 6.dp),
+                        .heightIn(min = 48.dp)
+                        .selectable(selected = sel, role = Role.RadioButton) { onUpdate { it.copy(fontFamily = family) } },
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = family.displayLabel,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal
-                        ),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal),
                         color = if (sel) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (sel) {
@@ -1001,14 +1154,12 @@ private fun AppearanceBottomSheetContent(
             range = 13f..30f,
             onChange = { v -> onUpdate { it.copy(fontSizeSp = v.roundToInt()) } }
         )
-
         LabeledSlider(
-            label = "${stringResource(R.string.appearance_line_spacing)} (${String.format("%.2f", preferences.lineHeight)})",
+            label = "${stringResource(R.string.appearance_line_spacing)} (${String.format(Locale.getDefault(), "%.2f", preferences.lineHeight)})",
             value = preferences.lineHeight,
             range = 1.32f..1.95f,
             onChange = { v -> onUpdate { it.copy(lineHeight = v) } }
         )
-
         LabeledSlider(
             label = "${stringResource(R.string.appearance_margins)} (${preferences.horizontalMarginDp} dp)",
             value = preferences.horizontalMarginDp.toFloat(),
@@ -1017,11 +1168,7 @@ private fun AppearanceBottomSheetContent(
         )
 
         Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = stringResource(R.string.appearance_reading_mode),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Text(stringResource(R.string.appearance_reading_mode), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(modifier = Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val isPag = preferences.flowMode == ReadingFlowMode.PAGINATED
@@ -1031,7 +1178,7 @@ private fun AppearanceBottomSheetContent(
                 shape = RoundedCornerShape(4.dp)
             ) {
                 Text(
-                    text = stringResource(R.string.appearance_mode_paginated),
+                    stringResource(R.string.appearance_mode_paginated),
                     fontWeight = if (isPag) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (isPag) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1044,7 +1191,7 @@ private fun AppearanceBottomSheetContent(
                 shape = RoundedCornerShape(4.dp)
             ) {
                 Text(
-                    text = stringResource(R.string.appearance_mode_scroll),
+                    stringResource(R.string.appearance_mode_scroll),
                     fontWeight = if (!isPag) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (!isPag) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1054,52 +1201,30 @@ private fun AppearanceBottomSheetContent(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
-        ToggleOptionRow(
-            label = stringResource(R.string.appearance_justify),
-            checked = preferences.justifyWithHyphens,
-            onCheckedChange = { c -> onUpdate { it.copy(justifyWithHyphens = c) } }
-        )
-        ToggleOptionRow(
-            label = stringResource(R.string.appearance_harmonize_figures),
-            checked = preferences.harmonizeFigures,
-            onCheckedChange = { c -> onUpdate { it.copy(harmonizeFigures = c) } }
-        )
+        ToggleOptionRow(stringResource(R.string.appearance_justify), preferences.justifyWithHyphens) { c -> onUpdate { it.copy(justifyWithHyphens = c) } }
+        ToggleOptionRow(stringResource(R.string.appearance_harmonize_figures), preferences.harmonizeFigures) { c -> onUpdate { it.copy(harmonizeFigures = c) } }
         Spacer(modifier = Modifier.height(12.dp))
     }
 }
 
 @Composable
-private fun LabeledSlider(
-    label: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    onChange: (Float) -> Unit
-) {
+private fun LabeledSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        Text(text = label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Slider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onChange, valueRange = range)
     }
 }
 
 @Composable
-private fun ToggleOptionRow(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
+private fun ToggleOptionRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .heightIn(min = 48.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f)
-        )
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
@@ -1122,10 +1247,7 @@ private fun NavigationBottomSheetContent(
             .padding(horizontal = 20.dp)
             .navigationBarsPadding()
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(20.dp)
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             val tabs = listOf(
                 stringResource(R.string.panel_tab_toc),
                 stringResource(R.string.panel_tab_assets),
@@ -1134,14 +1256,13 @@ private fun NavigationBottomSheetContent(
             tabs.forEachIndexed { idx, label ->
                 Column(
                     modifier = Modifier
-                        .clickable { selectedTab = idx }
-                        .padding(vertical = 6.dp)
+                        .heightIn(min = 48.dp)
+                        .selectable(selected = selectedTab == idx, role = Role.Tab) { selectedTab = idx },
+                    verticalArrangement = Arrangement.Center
                 ) {
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = if (selectedTab == idx) FontWeight.SemiBold else FontWeight.Normal
-                        ),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = if (selectedTab == idx) FontWeight.SemiBold else FontWeight.Normal),
                         color = if (selectedTab == idx) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(3.dp))
@@ -1158,46 +1279,31 @@ private fun NavigationBottomSheetContent(
         Spacer(modifier = Modifier.height(8.dp))
 
         when (selectedTab) {
-            0 -> {
-                if (manifest.toc.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.panel_toc_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 16.dp)
-                    )
-                } else {
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        items(manifest.toc, key = { it.id }) { entry ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onJumpToAnchor(entry.chapterIndex, entry.anchorId) }
-                                    .padding(
-                                        start = ((entry.level - 1).coerceAtLeast(0) * 14).dp,
-                                        top = 10.dp,
-                                        bottom = 10.dp
-                                    ),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = entry.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = stringResource(R.string.panel_page_tag, entry.sourcePage + 1),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+            0 -> if (manifest.toc.isEmpty()) {
+                EmptyPanelText(stringResource(R.string.panel_toc_empty))
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    items(manifest.toc, key = { it.id }) { entry ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onJumpToAnchor(entry.chapterIndex, entry.anchorId) }
+                                .padding(start = ((entry.level - 1).coerceAtLeast(0) * 14).dp, top = 12.dp, bottom = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                entry.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.panel_page_tag, entry.sourcePage + 1), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                     }
                 }
             }
@@ -1206,12 +1312,7 @@ private fun NavigationBottomSheetContent(
                 val combined = manifest.figures.map { Triple(it.label, it.caption, it.imageFile to it.sourcePage) } +
                     manifest.tables.map { Triple(it.label, it.caption, it.imageFile to it.sourcePage) }
                 if (combined.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.panel_assets_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 16.dp)
-                    )
+                    EmptyPanelText(stringResource(R.string.panel_assets_empty))
                 } else {
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(combined) { (label, caption, imgAndPage) ->
@@ -1219,28 +1320,15 @@ private fun NavigationBottomSheetContent(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { onOpenAsset(imgAndPage.first, caption.ifBlank { label }) }
-                                    .padding(vertical = 10.dp)
+                                    .padding(vertical = 12.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                                    Text(
-                                        stringResource(R.string.panel_page_tag, imgAndPage.second + 1),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Text(stringResource(R.string.panel_page_tag, imgAndPage.second + 1), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 if (caption.isNotBlank()) {
                                     Spacer(modifier = Modifier.height(3.dp))
-                                    Text(
-                                        text = caption,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Text(caption, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
@@ -1249,74 +1337,51 @@ private fun NavigationBottomSheetContent(
                 }
             }
 
-            else -> {
-                if (annotations.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.panel_notes_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 16.dp)
-                    )
-                } else {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            OutlinedButton(onClick = onExportMarkdown, shape = RoundedCornerShape(4.dp)) {
-                                Text(stringResource(R.string.panel_export_markdown), color = MaterialTheme.colorScheme.onSurface)
-                            }
+            else -> if (annotations.isEmpty()) {
+                EmptyPanelText(stringResource(R.string.panel_notes_empty))
+            } else {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp), horizontalArrangement = Arrangement.End) {
+                        OutlinedButton(onClick = onExportMarkdown, shape = RoundedCornerShape(4.dp)) {
+                            Text(stringResource(R.string.panel_export_markdown), color = MaterialTheme.colorScheme.onSurface)
                         }
-                        LazyColumn(modifier = Modifier.weight(1f)) {
-                            items(annotations, key = { it.id }) { ann ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onJumpToAnchor(ann.chapterIndex, ann.paragraphId) }
-                                        .padding(vertical = 10.dp),
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "\"${ann.selectedText}\"",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 3,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (ann.noteText.isNotBlank()) {
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Text(
-                                                text = ann.noteText,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.height(3.dp))
-                                        Text(
-                                            text = stringResource(R.string.panel_page_tag, ann.pdfPage + 1),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                    }
+                    LazyColumn(modifier = Modifier.weight(1f)) {
+                        items(annotations, key = { it.id }) { ann ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onJumpToAnchor(ann.chapterIndex, ann.paragraphId) }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("\"${ann.selectedText}\"", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    if (ann.noteText.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(ann.noteText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    IconButton(onClick = { onDeleteAnnotation(ann.id) }) {
-                                        Icon(
-                                            imageVector = Icons.Default.Delete,
-                                            contentDescription = stringResource(R.string.action_delete),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(stringResource(R.string.panel_page_tag, ann.pdfPage + 1), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                                IconButton(onClick = { onDeleteAnnotation(ann.id) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
+                            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                         }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun EmptyPanelText(text: String) {
+    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 16.dp))
 }
 
 @Composable
@@ -1329,7 +1394,6 @@ private fun PassageActionSheetContent(
 ) {
     var chosenColor by remember { mutableStateOf("OCHRE") }
     var noteText by remember { mutableStateOf("") }
-
     val colorChoices = listOf(
         Triple("OCHRE", stringResource(R.string.color_ochre), Color(0xFFD0A556)),
         Triple("SAGE", stringResource(R.string.color_sage), Color(0xFF7A9E7E)),
@@ -1343,26 +1407,11 @@ private fun PassageActionSheetContent(
             .padding(horizontal = 20.dp, vertical = 8.dp)
             .navigationBarsPadding()
     ) {
-        Text(
-            text = stringResource(R.string.selection_sheet_title),
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface
-        )
+        Text(stringResource(R.string.selection_sheet_title), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
         Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = "\"${selection.text}\"",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis
-        )
+        Text("\"${selection.text}\"", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
         Spacer(modifier = Modifier.height(14.dp))
-
-        Text(
-            text = stringResource(R.string.selection_highlight_label),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Text(stringResource(R.string.selection_highlight_label), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(modifier = Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             colorChoices.forEach { (key, label, swatch) ->
@@ -1370,7 +1419,8 @@ private fun PassageActionSheetContent(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clickable { chosenColor = key },
+                        .heightIn(min = 48.dp)
+                        .selectable(selected = selected, role = Role.RadioButton) { chosenColor = key },
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Box(
@@ -1381,16 +1431,10 @@ private fun PassageActionSheetContent(
                             .background(swatch.copy(alpha = if (selected) 0.85f else 0.40f))
                     )
                     Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Text(label, style = MaterialTheme.typography.bodySmall, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
-
         Spacer(modifier = Modifier.height(12.dp))
         OutlinedTextField(
             value = noteText,
@@ -1399,41 +1443,24 @@ private fun PassageActionSheetContent(
             modifier = Modifier.fillMaxWidth(),
             maxLines = 3
         )
-
         Spacer(modifier = Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = { onSaveHighlight(chosenColor, noteText) },
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(4.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                )
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)
             ) {
                 Text(stringResource(R.string.selection_save_highlight))
             }
-            OutlinedButton(
-                onClick = onCopy,
-                shape = RoundedCornerShape(4.dp)
-            ) {
+            OutlinedButton(onClick = onCopy, shape = RoundedCornerShape(4.dp)) {
                 Text(stringResource(R.string.action_copy), color = MaterialTheme.colorScheme.onSurface)
             }
         }
-
         if (canOpenOriginalPdf) {
             Spacer(modifier = Modifier.height(6.dp))
-            TextButton(
-                onClick = onOpenOriginalPdf,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = stringResource(R.string.selection_open_original),
-                    color = MaterialTheme.colorScheme.secondary
-                )
+            TextButton(onClick = onOpenOriginalPdf, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.selection_open_original), color = MaterialTheme.colorScheme.secondary)
             }
         }
         Spacer(modifier = Modifier.height(8.dp))
@@ -1447,38 +1474,31 @@ private fun ZoomableAssetOverlay(
     preferences: ReaderPreferences,
     onDismiss: () -> Unit
 ) {
-    val bmp = remember(imageFile.absolutePath) {
-        if (imageFile.isFile) BitmapFactory.decodeFile(imageFile.absolutePath)?.asImageBitmap() else null
+    val maxDimension = with(LocalDensity.current) { (LocalConfiguration.current.screenWidthDp.dp.roundToPx() * 2).coerceIn(1200, 2600) }
+    var bitmap by remember(imageFile.absolutePath) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(imageFile.absolutePath, maxDimension) {
+        bitmap = withContext(Dispatchers.IO) { decodeSampled(imageFile, maxDimension) }
     }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    val zoom = rememberZoomPanState(imageFile.absolutePath)
     val paperBg = Color(preferences.paperTheme.bgHex)
     val paperFg = Color(preferences.paperTheme.fgHex)
     val matrix = remember(preferences.paperTheme, preferences.harmonizeFigures) {
-        if (preferences.harmonizeFigures) {
-            ColorMatrix(buildPdfPaperColorMatrix(preferences.paperTheme).array)
-        } else {
-            ColorMatrix()
-        }
+        if (preferences.harmonizeFigures) ColorMatrix(buildPdfPaperColorMatrix(preferences.paperTheme).array) else ColorMatrix()
     }
 
-    BackHandler {
-        onDismiss()
-    }
+    BackHandler { onDismiss() }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(paperBg)
+            .blockUnderlyingTouches()
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.End
-        ) {
+        Row(modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.End) {
             IconButton(onClick = onDismiss) {
                 Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close), tint = paperFg)
             }
@@ -1487,18 +1507,15 @@ private fun ZoomableAssetOverlay(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val next = (scale * zoom).coerceIn(1f, 5f)
-                        scale = next
-                        offset = if (next <= 1.02f) Offset.Zero else offset + pan
-                    }
-                },
+                .zoomPan(zoom),
             contentAlignment = Alignment.Center
         ) {
-            if (bmp != null) {
+            val bmp = bitmap
+            if (bmp == null) {
+                CircularProgressIndicator(color = paperFg, strokeWidth = 1.5.dp)
+            } else {
                 Image(
-                    bitmap = bmp,
+                    bitmap = bmp.asImageBitmap(),
                     contentDescription = caption,
                     contentScale = ContentScale.Fit,
                     colorFilter = ColorFilter.colorMatrix(matrix),
@@ -1506,38 +1523,44 @@ private fun ZoomableAssetOverlay(
                         .fillMaxSize()
                         .padding(12.dp)
                         .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = offset.x
-                            translationY = offset.y
+                            scaleX = zoom.scale
+                            scaleY = zoom.scale
+                            translationX = zoom.offset.x
+                            translationY = zoom.offset.y
                         }
                 )
             }
         }
         if (caption.isNotBlank()) {
             HorizontalDivider(thickness = 0.5.dp, color = paperFg.copy(alpha = 0.14f))
-            Text(
-                text = caption,
-                style = MaterialTheme.typography.bodySmall,
-                color = paperFg.copy(alpha = 0.85f),
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
-            )
+            Text(caption, style = MaterialTheme.typography.bodySmall, color = paperFg.copy(alpha = 0.85f), modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp))
         }
     }
 }
 
-private fun buildPrefsJson(p: ReaderPreferences): String {
-    return JSONObject().apply {
-        put("theme", p.paperTheme.cssKey)
-        put("font", p.fontFamily.cssKey)
-        put("mode", p.flowMode.cssKey)
-        put("fontSizeSp", p.fontSizeSp)
-        put("lineHeight", p.lineHeight.toDouble())
-        put("marginDp", p.horizontalMarginDp)
-        put("justify", p.justifyWithHyphens)
-        put("harmonizeFigures", p.harmonizeFigures)
-    }.toString()
+private fun decodeSampled(file: File, maxDimension: Int): Bitmap? {
+    if (!file.isFile) return null
+    return try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxDimension) sample *= 2
+        BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+    } catch (_: Exception) {
+        null
+    }
 }
+
+private fun buildPrefsJson(p: ReaderPreferences): String = JSONObject().apply {
+    put("theme", p.paperTheme.cssKey)
+    put("font", p.fontFamily.cssKey)
+    put("mode", p.flowMode.cssKey)
+    put("fontSizeSp", p.fontSizeSp)
+    put("lineHeight", p.lineHeight.toDouble())
+    put("marginDp", p.horizontalMarginDp)
+    put("justify", p.justifyWithHyphens)
+    put("harmonizeFigures", p.harmonizeFigures)
+}.toString()
 
 private fun buildHighlightsJson(list: List<AnnotationEntity>): String {
     val arr = JSONArray()
@@ -1548,6 +1571,8 @@ private fun buildHighlightsJson(list: List<AnnotationEntity>): String {
                 put("paragraphId", item.paragraphId)
                 put("selectedText", item.selectedText)
                 put("colorKey", item.colorKey)
+                put("start", item.startOffset)
+                put("end", item.endOffset)
             }
         )
     }

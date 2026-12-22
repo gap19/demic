@@ -18,6 +18,8 @@ import org.apache.pdfbox.pdmodel.interactive.action.PDActionURI
 import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDNamedDestination
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageDestination
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitHeightDestination
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitWidthDestination
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageXYZDestination
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import org.apache.pdfbox.rendering.ImageType
@@ -72,6 +74,19 @@ class JvmPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
             glyphs = glyphs,
             graphics = graphics,
             links = links
+        )
+    }
+
+    override fun probePageText(pageIndex: Int): ProbedPage {
+        val page = document.getPage(pageIndex)
+        val box = page.cropBox ?: page.mediaBox
+        return ProbedPage(
+            pageIndex = pageIndex,
+            widthPt = box.width,
+            heightPt = box.height,
+            glyphs = extractGlyphs(pageIndex),
+            graphics = emptyList(),
+            links = emptyList()
         )
     }
 
@@ -267,11 +282,11 @@ class JvmPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
                 x1 = (rect.upperRightX / widthPt).coerceIn(0f, 1f),
                 y1 = ((heightPt - rect.lowerLeftY) / heightPt).coerceIn(0f, 1f)
             )
-            var dest = ann.destination
+            var dest = try { ann.destination } catch (_: Exception) { null }
             var uri: String? = null
             if (dest == null) {
-                when (val act = ann.action) {
-                    is PDActionGoTo -> dest = act.destination
+                when (val act = try { ann.action } catch (_: Exception) { null }) {
+                    is PDActionGoTo -> dest = try { act.destination } catch (_: Exception) { null }
                     is PDActionURI -> uri = act.uri
                 }
             }
@@ -280,9 +295,18 @@ class JvmPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
             }
             if (dest is PDPageDestination) {
                 val targetIdx = try { dest.retrievePageNumber() } catch (_: Exception) { -1 }
-                val targetY = if (dest is PDPageXYZDestination && dest.top > 0) {
-                    ((heightPt - dest.top) / heightPt).coerceIn(0f, 1f)
-                } else null
+                val targetHeightPt = if (targetIdx in 0 until document.numberOfPages) {
+                    val targetBox = document.getPage(targetIdx).let { it.cropBox ?: it.mediaBox }
+                    targetBox.height.takeIf { it > 0f } ?: heightPt
+                } else {
+                    heightPt
+                }
+                val targetY = when {
+                    dest is PDPageXYZDestination && dest.top > 0 -> ((targetHeightPt - dest.top) / targetHeightPt).coerceIn(0f, 1f)
+                    dest is PDPageFitHeightDestination -> null
+                    dest is PDPageFitWidthDestination && dest.top > 0 -> ((targetHeightPt - dest.top) / targetHeightPt).coerceIn(0f, 1f)
+                    else -> null
+                }
                 if (targetIdx >= 0) {
                     out.add(PdfInternalLink(norm, targetIdx, targetY, null))
                 }
@@ -298,13 +322,14 @@ class JvmPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
         val result = mutableListOf<PdfOutlineItem>()
         fun walk(node: PDOutlineItem?, level: Int) {
             var cur = node
-            while (cur != null) {
+            var guard = 0
+            while (cur != null && guard++ < 2000) {
                 val destPage = try { cur.findDestinationPage(document) } catch (_: Exception) { null }
                 val idx = if (destPage != null) document.pages.indexOf(destPage) else -1
                 if (idx >= 0 && !cur.title.isNullOrBlank()) {
                     result.add(PdfOutlineItem(cur.title.trim(), idx, level))
                 }
-                walk(cur.firstChild, level + 1)
+                if (level < 4) walk(cur.firstChild, level + 1)
                 cur = cur.nextSibling
             }
         }

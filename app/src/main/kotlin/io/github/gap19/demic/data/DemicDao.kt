@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -15,19 +16,20 @@ interface DemicDao {
     @Query("SELECT * FROM articles WHERE id = :id LIMIT 1")
     suspend fun getArticle(id: String): ArticleEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertArticle(article: ArticleEntity)
 
     @Query(
         "UPDATE articles SET currentChapterIndex = :chapterIndex, currentProgressRatio = :progressRatio, " +
-            "currentAnchorId = :anchorId, currentPdfPage = :pdfPage, readingStatus = :status, " +
-            "lastReadAtEpochMs = :lastReadMs WHERE id = :id"
+            "currentAnchorId = :anchorId, currentCharOffset = :charOffset, currentPdfPage = :pdfPage, " +
+            "readingStatus = :status, lastReadAtEpochMs = :lastReadMs WHERE id = :id"
     )
     suspend fun updateReadingPosition(
         id: String,
         chapterIndex: Int,
         progressRatio: Float,
         anchorId: String,
+        charOffset: Int,
         pdfPage: Int,
         status: String,
         lastReadMs: Long

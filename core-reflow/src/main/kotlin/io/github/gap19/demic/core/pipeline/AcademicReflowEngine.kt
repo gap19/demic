@@ -4,15 +4,20 @@ import io.github.gap19.demic.core.epub.DemicPackageWriter
 import io.github.gap19.demic.core.model.ChapterMeta
 import io.github.gap19.demic.core.model.DemicManifest
 import io.github.gap19.demic.core.model.FigureAssetMeta
+import io.github.gap19.demic.core.model.GlyphPosition
+import io.github.gap19.demic.core.model.GlyphSpacing
 import io.github.gap19.demic.core.model.InlineSpan
+import io.github.gap19.demic.core.model.LinkTextAnchor
 import io.github.gap19.demic.core.model.ParagraphAnchor
-import io.github.gap19.demic.core.model.PdfInternalLink
+import io.github.gap19.demic.core.model.ProbedPage
 import io.github.gap19.demic.core.model.ReflowBlock
 import io.github.gap19.demic.core.model.ReflowChapter
 import io.github.gap19.demic.core.model.ReflowDiagnostics
 import io.github.gap19.demic.core.model.TableAssetMeta
 import io.github.gap19.demic.core.model.TocEntry
 import java.io.File
+import java.text.Normalizer
+import kotlin.math.abs
 
 data class ReflowConversionResult(
     val manifest: DemicManifest,
@@ -30,43 +35,59 @@ class AcademicReflowEngine(
     private val packageWriter: DemicPackageWriter = DemicPackageWriter()
 ) {
 
+    /**
+     * Converts a PDF into the reflowable cache directory.
+     *
+     * Short documents are probed once and kept in memory. Long documents (for example
+     * dissertations) use two passes: a glyph-only statistics pass and a streaming pass
+     * that processes and discards one page at a time, bounding peak memory usage.
+     *
+     * [onProgress] receives (completedSteps, totalSteps). Callers may throw from it to
+     * cancel a conversion cooperatively.
+     */
     fun processToCacheDir(
         probe: PdfDocumentProbe,
         documentId: String,
         fallbackFileName: String,
         outputDir: File,
-        onProgress: ((currentPage: Int, totalPages: Int) -> Unit)? = null
+        onProgress: ((completedSteps: Int, totalSteps: Int) -> Unit)? = null
     ): ReflowConversionResult {
         val startNs = System.nanoTime()
         outputDir.mkdirs()
         val assetsDir = File(outputDir, "assets").apply { mkdirs() }
 
         val totalPages = probe.pageCount
-        val probedPages = ArrayList<io.github.gap19.demic.core.model.ProbedPage>(totalPages)
+        val totalSteps = (totalPages * 2).coerceAtLeast(1)
+        val retainAll = totalPages <= RETAIN_ALL_PAGE_LIMIT
+        val retained = HashMap<Int, ProbedPage>()
+        val marginInfos = ArrayList<io.github.gap19.demic.core.pipeline.PageMarginInfo>(totalPages)
+
+        // Pass 1: statistics for running headers, footers and body font size
         for (p in 0 until totalPages) {
-            probedPages.add(probe.probePage(p))
-            onProgress?.invoke(p + 1, totalPages * 2)
+            val keepFull = retainAll || p < METADATA_PAGES
+            val page = if (keepFull) probe.probePage(p) else probe.probePageText(p)
+            marginInfos.add(boilerplateStripper.analyze(page))
+            if (keepFull) retained[p] = page
+            onProgress?.invoke(p + 1, totalSteps)
         }
+        val stats = boilerplateStripper.buildStats(marginInfos)
 
-        // 1. Strip running headers, footers, page numbers and lateral margin stamps
-        val stripped = boilerplateStripper.strip(probedPages)
-        val cleanPages = stripped.pages
-
-        // 2. Extract real visual title, authors and language
+        // Metadata from the first cleaned pages
+        val metaPages = (0 until minOf(METADATA_PAGES, totalPages)).mapNotNull { idx ->
+            retained[idx]?.let { boilerplateStripper.stripPage(it, stats).page }
+        }
         val metadata = metadataExtractor.extract(
-            pages = cleanPages,
+            pages = metaPages,
             rawMetadataTitle = probe.rawMetadataTitle,
             rawMetadataAuthor = probe.rawMetadataAuthor,
             fallbackFileName = fallbackFileName
         )
+        val bodyFontSize = estimateBodyFontSize(metaPages)
 
-        val bodyFontSize = estimateBodyFontSize(cleanPages)
-
-        // 3. Segment columns, extract figures/tables/equations and build draft blocks page by page
         val rawBlocks = mutableListOf<ReflowBlock>()
         val figureAssets = mutableListOf<FigureAssetMeta>()
         val tableAssets = mutableListOf<TableAssetMeta>()
-        val pageLinks = mutableMapOf<Int, List<PdfInternalLink>>()
+        val linkAnchors = mutableListOf<LinkTextAnchor>()
 
         var twoColumnPages = 0
         var inReferences = false
@@ -75,15 +96,22 @@ class AcademicReflowEngine(
         var tblSeq = 0
         var eqSeq = 0
         var refSeq = 0
+        var strippedLines = 0
 
-        for (rawPage in cleanPages) {
-            val cutoffY = if (rawPage.pageIndex == 0) metadata.firstPagePreambleCutoffY else null
+        // Pass 2: streaming page processing
+        for (p in 0 until totalPages) {
+            val raw = retained.remove(p) ?: probe.probePage(p)
+            val strippedPage = boilerplateStripper.stripPage(raw, stats)
+            strippedLines += strippedPage.strippedLineCount
+            val cutoffY = if (p == 0) metadata.firstPagePreambleCutoffY else null
             val page = if (cutoffY != null) {
-                rawPage.copy(glyphs = rawPage.glyphs.filter { it.y >= cutoffY })
+                strippedPage.page.copy(glyphs = strippedPage.page.glyphs.filter { it.y >= cutoffY })
             } else {
-                rawPage
+                strippedPage.page
             }
-            pageLinks[page.pageIndex] = page.links
+
+            collectLinkAnchors(page, linkAnchors)
+
             val layout = columnSegmenter.segmentPage(page)
             if (layout.isTwoColumnPage) twoColumnPages++
 
@@ -102,31 +130,29 @@ class AcademicReflowEngine(
                 val anchorId = "b_${page.pageIndex + 1}_$blockSeq"
 
                 when (draft) {
-                    is DraftBlock.Heading -> {
-                        rawBlocks.add(
-                            ReflowBlock.Heading(
-                                anchorId = anchorId,
-                                sourcePage = draft.sourcePage,
-                                level = draft.level,
-                                text = draft.text
-                            )
+                    is DraftBlock.Heading -> rawBlocks.add(
+                        ReflowBlock.Heading(
+                            anchorId = anchorId,
+                            sourcePage = draft.sourcePage,
+                            level = draft.level,
+                            text = draft.text
                         )
-                    }
+                    )
 
                     is DraftBlock.Paragraph -> {
                         if (draft.isReferenceItem) {
                             val plain = draft.spans.joinToString("") { spanText(it) }.trim()
                             if (plain.length >= 16) {
                                 refSeq++
-                                val refId = "ref_$refSeq"
                                 val label = Regex("^(\\[\\d{1,3}\\]|\\d{1,3}\\.)").find(plain)?.groupValues?.get(1)
                                 rawBlocks.add(
                                     ReflowBlock.ReferenceItem(
                                         anchorId = "ref_anchor_$refSeq",
                                         sourcePage = draft.sourcePage,
-                                        refId = refId,
+                                        refId = "ref_$refSeq",
                                         label = label,
-                                        text = plain
+                                        text = plain,
+                                        yNorm = (draft.y0 / page.heightPt).coerceIn(0f, 1f)
                                     )
                                 )
                             }
@@ -145,24 +171,19 @@ class AcademicReflowEngine(
                     is DraftBlock.DisplayEquation -> {
                         eqSeq++
                         val fileName = "eq_p${draft.sourcePage + 1}_$eqSeq.png"
-                        val pngBytes = probe.renderRegionPng(
-                            pageIndex = draft.sourcePage,
-                            normRect = draft.cropRect,
-                            dpi = 320,
-                            transparentInk = true
-                        )
+                        val pngBytes = probe.renderRegionPng(draft.sourcePage, draft.cropRect, 320, true)
                         if (pngBytes.isNotEmpty()) {
                             File(assetsDir, fileName).writeBytes(pngBytes)
-                            val aspect = if (draft.cropRect.height > 0.001f) {
-                                (draft.cropRect.width * page.widthPt) / (draft.cropRect.height * page.heightPt)
-                            } else 4f
+                            val widthPt = draft.cropRect.width * page.widthPt
+                            val heightPt = draft.cropRect.height * page.heightPt
                             rawBlocks.add(
                                 ReflowBlock.DisplayEquation(
                                     anchorId = anchorId,
                                     sourcePage = draft.sourcePage,
                                     imageFile = "assets/$fileName",
                                     equationNumber = draft.equationNumber,
-                                    aspectRatio = aspect
+                                    aspectRatio = if (heightPt > 0.5f) widthPt / heightPt else 4f,
+                                    widthEm = (widthPt / bodyFontSize.coerceAtLeast(4f)).coerceIn(2f, 60f)
                                 )
                             )
                         }
@@ -170,29 +191,29 @@ class AcademicReflowEngine(
 
                     is DraftBlock.Visual -> {
                         val el = draft.element
+                        val widthPt = el.cropRect.width * page.widthPt
+                        val heightPt = el.cropRect.height * page.heightPt
+                        val aspect = if (heightPt > 0.5f) widthPt / heightPt else 1.5f
                         if (el.isTable) {
                             tblSeq++
                             val assetId = "tbl_$tblSeq"
                             val fileName = "tbl_p${draft.sourcePage + 1}_$tblSeq.png"
-                            val pngBytes = probe.renderRegionPng(
-                                pageIndex = draft.sourcePage,
-                                normRect = el.cropRect,
-                                dpi = 260,
-                                transparentInk = false
-                            )
+                            val pngBytes = probe.renderRegionPng(draft.sourcePage, el.cropRect, 260, false)
                             if (pngBytes.isNotEmpty()) {
                                 File(assetsDir, fileName).writeBytes(pngBytes)
-                                val tableBlock = ReflowBlock.Table(
-                                    anchorId = anchorId,
-                                    sourcePage = draft.sourcePage,
-                                    assetId = assetId,
-                                    label = el.label,
-                                    caption = el.caption,
-                                    headers = el.structuredHeaders,
-                                    rows = el.structuredRows,
-                                    fallbackImageFile = "assets/$fileName"
+                                rawBlocks.add(
+                                    ReflowBlock.Table(
+                                        anchorId = anchorId,
+                                        sourcePage = draft.sourcePage,
+                                        assetId = assetId,
+                                        label = el.label,
+                                        caption = el.caption,
+                                        headers = el.structuredHeaders,
+                                        rows = el.structuredRows,
+                                        fallbackImageFile = "assets/$fileName",
+                                        aspectRatio = aspect
+                                    )
                                 )
-                                rawBlocks.add(tableBlock)
                                 tableAssets.add(
                                     TableAssetMeta(
                                         id = assetId,
@@ -210,27 +231,20 @@ class AcademicReflowEngine(
                             figSeq++
                             val assetId = "fig_$figSeq"
                             val fileName = "fig_p${draft.sourcePage + 1}_$figSeq.png"
-                            val pngBytes = probe.renderRegionPng(
-                                pageIndex = draft.sourcePage,
-                                normRect = el.cropRect,
-                                dpi = 260,
-                                transparentInk = false
-                            )
+                            val pngBytes = probe.renderRegionPng(draft.sourcePage, el.cropRect, 260, false)
                             if (pngBytes.isNotEmpty()) {
                                 File(assetsDir, fileName).writeBytes(pngBytes)
-                                val aspect = if (el.cropRect.height > 0.001f) {
-                                    (el.cropRect.width * page.widthPt) / (el.cropRect.height * page.heightPt)
-                                } else 1.5f
-                                val figureBlock = ReflowBlock.Figure(
-                                    anchorId = anchorId,
-                                    sourcePage = draft.sourcePage,
-                                    assetId = assetId,
-                                    label = el.label,
-                                    caption = el.caption,
-                                    imageFile = "assets/$fileName",
-                                    aspectRatio = aspect
+                                rawBlocks.add(
+                                    ReflowBlock.Figure(
+                                        anchorId = anchorId,
+                                        sourcePage = draft.sourcePage,
+                                        assetId = assetId,
+                                        label = el.label,
+                                        caption = el.caption,
+                                        imageFile = "assets/$fileName",
+                                        aspectRatio = aspect
+                                    )
                                 )
-                                rawBlocks.add(figureBlock)
                                 figureAssets.add(
                                     FigureAssetMeta(
                                         id = assetId,
@@ -248,21 +262,20 @@ class AcademicReflowEngine(
                     }
                 }
             }
-            onProgress?.invoke(totalPages + page.pageIndex + 1, totalPages * 2)
+            onProgress?.invoke(totalPages + p + 1, totalSteps)
         }
 
-        // 4. Merge consecutive cross-page split paragraphs cleanly
-        val stitchedBlocks = stitchCrossPageParagraphs(rawBlocks)
+        // Merge paragraphs split across pages, even when a float sits between them
+        val stitchedBlocks = stitchCrossPageParagraphs(rawBlocks, metadata.language)
 
-        // 5. Link citations and figure/table references
-        val linked = citationLinker.linkAll(stitchedBlocks, pageLinks, figureAssets, tableAssets)
+        // Link citations and figure/table references
+        val linked = citationLinker.linkAll(stitchedBlocks, linkAnchors, figureAssets, tableAssets)
 
-        // 6. Partition into chapters (single spine for papers <= 24 pages; logical chunks for dissertations)
+        // Partition into chapters (single spine for papers; logical chunks for dissertations)
         val chapters = partitionIntoChapters(linked.blocks, metadata.title, totalPages)
 
-        // 7. Build TOC, anchors, and final manifest with resolved chapterIndex values
         val chapterByAnchor = mutableMapOf<String, Int>()
-        val toc = mutableListOf<TocEntry>()
+        val detectedToc = mutableListOf<TocEntry>()
         val anchors = mutableListOf<ParagraphAnchor>()
 
         for (ch in chapters) {
@@ -270,9 +283,9 @@ class AcademicReflowEngine(
                 chapterByAnchor[block.anchorId] = ch.index
                 anchors.add(ParagraphAnchor(block.anchorId, ch.index, block.sourcePage))
                 if (block is ReflowBlock.Heading) {
-                    toc.add(
+                    detectedToc.add(
                         TocEntry(
-                            id = "toc_${toc.size + 1}",
+                            id = "toc_${detectedToc.size + 1}",
                             title = block.text,
                             level = block.level,
                             chapterIndex = ch.index,
@@ -283,6 +296,8 @@ class AcademicReflowEngine(
                 }
             }
         }
+
+        val toc = buildOutlineToc(probe, chapters, anchors) ?: detectedToc
 
         val resolvedFigures = figureAssets.map { it.copy(chapterIndex = chapterByAnchor[it.anchorId] ?: 0) }
         val resolvedTables = tableAssets.map { it.copy(chapterIndex = chapterByAnchor[it.anchorId] ?: 0) }
@@ -319,7 +334,6 @@ class AcademicReflowEngine(
 
         packageWriter.writeCacheDirectory(outputDir, manifest, chapters)
 
-        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
         val diagnostics = ReflowDiagnostics(
             title = manifest.title,
             authors = manifest.authors,
@@ -334,41 +348,130 @@ class AcademicReflowEngine(
             equationCount = eqSeq,
             referenceCount = linked.references.size,
             linkedCitationCount = linked.linkedCitationCount,
-            strippedBoilerplateLines = stripped.strippedLineCount,
-            elapsedMs = elapsedMs
+            strippedBoilerplateLines = strippedLines,
+            elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
         )
 
         return ReflowConversionResult(manifest, chapters, diagnostics)
     }
 
-    private fun stitchCrossPageParagraphs(blocks: List<ReflowBlock>): List<ReflowBlock> {
+    private fun collectLinkAnchors(page: ProbedPage, out: MutableList<LinkTextAnchor>) {
+        if (page.links.isEmpty() || page.glyphs.isEmpty()) return
+        for (link in page.links) {
+            val target = link.targetPageIndex ?: continue
+            val r = link.sourceRect
+            val inside = page.glyphs.filter { g ->
+                val cx = (g.x + g.width * 0.5f) / page.widthPt
+                val cy = (g.y + g.height * 0.5f) / page.heightPt
+                cx in r.x0..r.x1 && cy in (r.y0 - 0.004f)..(r.y1 + 0.004f)
+            }.sortedWith(compareBy<GlyphPosition> { it.baselineY }.thenBy { it.x })
+            if (inside.isEmpty()) continue
+            val sb = StringBuilder()
+            var prev: GlyphPosition? = null
+            for (g in inside) {
+                if (prev != null && (abs(g.baselineY - prev.baselineY) > 2f || GlyphSpacing.shouldInsertSpace(prev, g))) sb.append(' ')
+                sb.append(g.unicode)
+                prev = g
+            }
+            val text = sb.toString().trim()
+            if (text.isNotEmpty() && text.length <= 120) {
+                out.add(LinkTextAnchor(page.pageIndex, text, target, link.targetYNorm))
+            }
+        }
+    }
+
+    /**
+     * Builds the table of contents from native PDF bookmarks when they are rich enough,
+     * mapping each bookmark to the matching heading (or first block) on its page.
+     */
+    private fun buildOutlineToc(
+        probe: PdfDocumentProbe,
+        chapters: List<ReflowChapter>,
+        anchors: List<ParagraphAnchor>
+    ): List<TocEntry>? {
+        val outlines = try { probe.outlines } catch (_: Exception) { emptyList() }
+        if (outlines.size < 3 || anchors.isEmpty()) return null
+
+        val headings = chapters.flatMap { ch -> ch.blocks.filterIsInstance<ReflowBlock.Heading>().map { it to ch.index } }
+        val result = mutableListOf<TocEntry>()
+        for (item in outlines) {
+            val key = normalizeTitle(item.title)
+            if (key.isEmpty()) continue
+            val heading = headings.firstOrNull { (h, _) ->
+                h.sourcePage == item.pageIndex && normalizeTitle(h.text).let { it.isNotEmpty() && (it.startsWith(key) || key.startsWith(it)) }
+            }
+            val (anchorId, chapterIndex, page) = if (heading != null) {
+                Triple(heading.first.anchorId, heading.second, heading.first.sourcePage)
+            } else {
+                val anchor = anchors.firstOrNull { it.sourcePage >= item.pageIndex } ?: anchors.last()
+                Triple(anchor.anchorId, anchor.chapterIndex, anchor.sourcePage)
+            }
+            result.add(
+                TocEntry(
+                    id = "toc_${result.size + 1}",
+                    title = item.title.trim(),
+                    level = item.level.coerceIn(1, 3),
+                    chapterIndex = chapterIndex,
+                    anchorId = anchorId,
+                    sourcePage = page
+                )
+            )
+        }
+        return result.takeIf { it.size >= 3 }
+    }
+
+    private fun normalizeTitle(raw: String): String {
+        val decomposed = Normalizer.normalize(raw.lowercase(), Normalizer.Form.NFD)
+        return decomposed.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace(Regex("[^a-z0-9]"), "")
+            .take(40)
+    }
+
+    private fun stitchCrossPageParagraphs(blocks: List<ReflowBlock>, language: String): List<ReflowBlock> {
         if (blocks.size < 2) return blocks
         val out = mutableListOf<ReflowBlock>()
+        var lastParagraphIdx = -1
         for (block in blocks) {
-            val prev = out.lastOrNull()
-            if (prev is ReflowBlock.Paragraph && block is ReflowBlock.Paragraph &&
-                prev.sourcePage + 1 == block.sourcePage && !prev.isAbstract && !block.isAbstract
-            ) {
-                val prevText = prev.spans.joinToString("") { spanText(it) }.trimEnd()
-                val curText = block.spans.joinToString("") { spanText(it) }.trimStart()
-                val prevIncomplete = prevText.isNotEmpty() && !prevText.endsWith(".") && !prevText.endsWith("?") && !prevText.endsWith("!") && !prevText.endsWith(":")
-                val curContinues = curText.firstOrNull()?.isLowerCase() == true
-                if (prevIncomplete && curContinues) {
-                    val combinedSpans = if (prevText.endsWith("-") && !prevText.endsWith("--")) {
-                        val lastSpan = prev.spans.last()
-                        val updatedLast = when (lastSpan) {
-                            is InlineSpan.Plain -> lastSpan.copy(text = lastSpan.text.trimEnd().dropLast(1))
-                            else -> lastSpan
+            if (block is ReflowBlock.Paragraph && lastParagraphIdx >= 0) {
+                val prev = out[lastParagraphIdx] as ReflowBlock.Paragraph
+                val onlyFloatsBetween = (lastParagraphIdx + 1 until out.size).all {
+                    val b = out[it]
+                    b is ReflowBlock.Figure || b is ReflowBlock.Table || b is ReflowBlock.DisplayEquation
+                }
+                if (onlyFloatsBetween && prev.sourcePage + 1 == block.sourcePage && !prev.isAbstract && !block.isAbstract) {
+                    val prevText = prev.spans.joinToString("") { spanText(it) }.trimEnd()
+                    val curText = block.spans.joinToString("") { spanText(it) }.trimStart()
+                    val prevIncomplete = prevText.isNotEmpty() && !prevText.endsWith(".") &&
+                        !prevText.endsWith("?") && !prevText.endsWith("!") && !prevText.endsWith(":")
+                    val curContinues = curText.firstOrNull()?.isLowerCase() == true
+                    if (prevIncomplete && curContinues) {
+                        val combinedSpans = if (prevText.endsWith("-") && !prevText.endsWith("--")) {
+                            if (ParagraphAndMathReconstructor.shouldKeepHyphenAcrossBreak(prevText, curText, language)) {
+                                val lastSpan = prev.spans.last()
+                                val trimmedLast = CitationAndReferenceLinker.replaceSpanText(lastSpan, spanText(lastSpan).trimEnd())
+                                prev.spans.dropLast(1) + trimmedLast + block.spans
+                            } else {
+                                val lastSpan = prev.spans.last()
+                                val stripped = spanText(lastSpan).trimEnd().dropLast(1)
+                                val head = if (stripped.isEmpty()) prev.spans.dropLast(1) else {
+                                    prev.spans.dropLast(1) + CitationAndReferenceLinker.replaceSpanText(lastSpan, stripped)
+                                }
+                                head + block.spans
+                            }
+                        } else {
+                            prev.spans + InlineSpan.Plain(" ") + block.spans
                         }
-                        prev.spans.dropLast(1) + updatedLast + block.spans
-                    } else {
-                        prev.spans + InlineSpan.Plain(" ") + block.spans
+                        out[lastParagraphIdx] = prev.copy(spans = combinedSpans)
+                        continue
                     }
-                    out[out.lastIndex] = prev.copy(spans = combinedSpans)
-                    continue
                 }
             }
             out.add(block)
+            when (block) {
+                is ReflowBlock.Paragraph -> lastParagraphIdx = out.lastIndex
+                is ReflowBlock.Heading, is ReflowBlock.ReferenceItem -> lastParagraphIdx = -1
+                else -> Unit
+            }
         }
         return out
     }
@@ -394,7 +497,6 @@ class AcademicReflowEngine(
             )
         }
 
-        // For long documents (e.g. dissertations), split into clean chapters around level-1 headings or every ~12 pages
         val chapters = mutableListOf<ReflowChapter>()
         var current = mutableListOf<ReflowBlock>()
         var currentTitle = docTitle
@@ -431,9 +533,9 @@ class AcademicReflowEngine(
         return chapters
     }
 
-    private fun estimateBodyFontSize(pages: List<io.github.gap19.demic.core.model.ProbedPage>): Float {
+    private fun estimateBodyFontSize(pages: List<ProbedPage>): Float {
         val counts = mutableMapOf<Int, Int>()
-        for (page in pages.take(8)) {
+        for (page in pages) {
             for (g in page.glyphs) {
                 if (g.unicode.isNotBlank() && g.fontSizePt in 6f..22f) {
                     val b = (g.fontSizePt * 2f).toInt()
@@ -455,21 +557,15 @@ class AcademicReflowEngine(
                 is ReflowBlock.ReferenceItem -> b.text
                 is ReflowBlock.DisplayEquation -> ""
             }
-            if (text.isNotBlank()) {
-                words += text.trim().split(Regex("\\s+")).size
-            }
+            if (text.isNotBlank()) words += text.trim().split(Regex("\\s+")).size
         }
         return words
     }
 
-    private fun spanText(span: InlineSpan): String = when (span) {
-        is InlineSpan.Plain -> span.text
-        is InlineSpan.Bold -> span.text
-        is InlineSpan.Italic -> span.text
-        is InlineSpan.Superscript -> span.text
-        is InlineSpan.Subscript -> span.text
-        is InlineSpan.MathVar -> span.text
-        is InlineSpan.CitationLink -> span.text
-        is InlineSpan.FigureRef -> span.text
+    private fun spanText(span: InlineSpan): String = CitationAndReferenceLinker.spanText(span)
+
+    companion object {
+        private const val RETAIN_ALL_PAGE_LIMIT = 40
+        private const val METADATA_PAGES = 8
     }
 }

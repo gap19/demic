@@ -21,7 +21,9 @@ Demic runs a deterministic layout segmentation and typographic reflow engine ent
 - Paper comfort engine with five calibrated surfaces (Paper Cream, Classic Sepia, Matte E-Ink, OLED Night, and Editorial White), adjustable warm amber filter, subtle monochrome paper grain texture, reader-scoped brightness control, and figure blending.
 - Paginated reading flow (tap zones, horizontal swipe, physical volume buttons, and pinch-to-scale font size) alongside continuous scroll mode.
 - Synchronized Original PDF Mirror: one tap switches to the exact corresponding original PDF page with the active paper filter applied.
-- Local library, highlights, study notes, in-article search, and Markdown notes export.
+- Scanned PDFs without a text layer are detected automatically and opened in the original layout with zoom and the active paper filter.
+- Local library, highlights anchored to exact character offsets, study notes, document-wide search across every section, and Markdown notes export.
+- Opening documents directly from file managers and the Android share sheet, with cancellable local processing.
 - Bilingual interface: automatically adopts Brazilian Portuguese when the Android device is configured for `pt-BR`, and English for all other device locales, with a manual override in Settings.
 - Companion offline JVM command-line tool (`:cli-jvm`) sharing the same `:core-reflow` engine for local layout inspection and batch conversion to open `.demic.epub` packages.
 
@@ -42,6 +44,18 @@ Requirements: JDK 21 and Android SDK (API 35, Build Tools 35.0.0).
 ```bash
 ./gradlew :core-reflow:test :cli-jvm:test :app:testDebugUnitTest
 ./gradlew :app:assembleDebug
+```
+
+The reader script (`reader.js`) is covered by an instrumented test that requires a connected device or emulator:
+
+```bash
+./gradlew :app:connectedDebugAndroidTest
+```
+
+Release builds are shrunk with R8. Signing reads `demic.storeFile` (optional, defaulting to `.tooling/release.keystore`), `demic.storePassword`, `demic.keyAlias`, and `demic.keyPassword` from the untracked `local.properties` file, or the environment variables `DEMIC_STORE_FILE`, `DEMIC_STORE_PASSWORD`, `DEMIC_KEY_ALIAS`, and `DEMIC_KEY_PASSWORD`. Without these values, `assembleRelease` produces an unsigned APK.
+
+```bash
+./gradlew :app:assembleRelease
 ```
 
 To use the offline JVM command-line converter:
@@ -73,7 +87,9 @@ O Demic é um leitor acadêmico de código aberto para Android, integralmente of
 - Motor de conforto visual em cinco perfis de papel (Creme Papel, Sépia Clássico, Tinta Eletrônica Fosca, Noturno OLED e Branco Editorial), filtro contínuo de luz âmbar, textura sutil de fibra de papel, controle próprio de brilho e harmonização cromática de figuras.
 - Modo paginado (toque nas bordas, deslize horizontal, teclas físicas de volume e gesto de pinça para ajuste de fonte) e modo de rolagem contínua.
 - Espelho sincronizado do PDF original: um toque exibe a página exata do documento original mantendo o filtro de papel ativo.
-- Biblioteca local offline, destaques, notas de estudo, busca interna no artigo e exportação do fichamento em Markdown.
+- Detecção automática de PDFs digitalizados sem camada de texto, exibidos no leiaute original com ampliação e filtro de papel ativo.
+- Biblioteca local offline, destaques ancorados em posições exatas do texto, notas de estudo, busca em todas as seções do documento e exportação do fichamento em Markdown.
+- Abertura de documentos diretamente pelo gerenciador de arquivos e pelo menu de compartilhamento do Android, com processamento local passível de cancelamento.
 - Interface integralmente bilíngue: segue automaticamente o idioma português brasileiro quando o sistema Android estiver configurado em `pt-BR` e o inglês em todos os demais casos, com seleção manual disponível exclusivamente no menu de Configurações.
 
 ### Isenção de Garantia e Limitação Integral de Responsabilidade

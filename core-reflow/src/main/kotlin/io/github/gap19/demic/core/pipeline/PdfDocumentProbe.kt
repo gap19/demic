@@ -13,6 +13,12 @@ interface PdfDocumentProbe : Closeable {
 
     fun probePage(pageIndex: Int): ProbedPage
 
+    /**
+     * Glyph-only probe used during the statistics pass of long documents.
+     * Implementations may skip vector graphics and annotations for speed.
+     */
+    fun probePageText(pageIndex: Int): ProbedPage = probePage(pageIndex)
+
     fun renderRegionPng(
         pageIndex: Int,
         normRect: NormalizedRect,

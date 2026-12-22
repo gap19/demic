@@ -303,8 +303,13 @@ class ColumnLayoutSegmenter {
                 } else {
                     val prev = current.last()
                     val gap = g.x - prev.xEnd
-                    val refFont = maxOf(prev.fontSizePt, g.fontSizePt, 7f)
-                    val splitThreshold = maxOf(13.5f, refFont * 2.1f)
+                    val minFont = minOf(prev.fontSizePt, g.fontSizePt).coerceAtLeast(6f)
+                    val styleJump = abs(prev.fontSizePt - g.fontSizePt) > 1.2f
+                    val splitThreshold = if (styleJump) {
+                        maxOf(9.5f, minFont * 1.15f)
+                    } else {
+                        maxOf(11.0f, minFont * 1.25f)
+                    }
                     if (gap > splitThreshold) {
                         makeRawSegment(current)?.let { segments.add(it) }
                         current.clear()

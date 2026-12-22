@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- The reader bridge is an anonymous object whose methods all carry @JavascriptInterface. -->
+    <issue id="JavascriptInterface">
+        <ignore path="src/main/kotlin/io/github/gap19/demic/ui/reader/ReaderScreen.kt" />
+    </issue>
+    <!-- AAPT2 only resolves adaptive launcher icons from the v26 qualified folder. -->
+    <issue id="ObsoleteSdkInt">
+        <ignore path="src/main/res/mipmap-anydpi-v26" />
+    </issue>
+    <!-- Reported inside the BouncyCastle jar bundled by PDFBox-Android; Demic has no network access. -->
+    <issue id="TrustAllX509TrustManager">
+        <ignore regexp="bcpkix" />
+    </issue>
+</lint>

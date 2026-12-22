@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">Demic</string>
 
     <!-- Biblioteca -->
-    <string name="library_title">Biblioteca</string>
     <string name="library_search_hint">Pesquisar por título ou autoria</string>
     <string name="library_import_button">Importar PDF ou EPUB</string>
     <string name="library_empty_title">Sua biblioteca acadêmica offline está vazia</string>
@@ -13,29 +12,38 @@
     <string name="library_filter_reading">Em leitura</string>
     <string name="library_filter_unread">Para ler</string>
     <string name="library_filter_completed">Concluídos</string>
-    <string name="library_pages_format">%1$d páginas</string>
-    <string name="library_columns_format">%1$d col.</string>
+    <plurals name="library_pages_format">
+        <item quantity="one">%1$d página</item>
+        <item quantity="many">%1$d páginas</item>
+        <item quantity="other">%1$d páginas</item>
+    </plurals>
+    <string name="library_columns_format" tools:ignore="PluralsCandidate">%1$d col.</string>
     <string name="library_progress_format">%1$d%% lido</string>
     <string name="library_importing_title">Processando documento localmente</string>
-    <string name="library_importing_progress">Analisando página %1$d de %2$d</string>
+    <string name="library_importing_progress">%1$d%% concluído</string>
     <string name="library_delete_title">Remover documento</string>
     <string name="library_delete_message">Deseja remover \"%1$s\" e suas anotações locais da biblioteca do Demic? O arquivo original armazenado fora do aplicativo permanecerá intacto.</string>
     <string name="library_mark_completed">Marcar como concluído</string>
     <string name="library_mark_reading">Marcar em leitura</string>
     <string name="library_delete_action">Remover</string>
-    <string name="library_import_error">Não foi possível processar este arquivo localmente: %1$s</string>
+    <string name="library_import_error">Não foi possível processar este arquivo localmente.</string>
+    <string name="import_error_encrypted">Este PDF é protegido por senha e não pode ser processado.</string>
+    <string name="import_error_access">Não foi possível ler o arquivo, pois o aplicativo de origem não concedeu acesso a ele.</string>
+    <string name="import_error_unreadable">O arquivo aparenta estar danificado ou não é um documento PDF ou EPUB válido.</string>
+    <string name="import_error_too_large">O documento excede os limites seguros de tamanho para processamento local.</string>
+    <string name="library_article_missing">O documento selecionado não está mais disponível na biblioteca.</string>
 
     <!-- Ações comuns -->
     <string name="action_back">Voltar</string>
     <string name="action_close">Fechar</string>
     <string name="action_cancel">Cancelar</string>
-    <string name="action_save">Salvar</string>
     <string name="action_delete">Excluir</string>
     <string name="action_copy">Copiar</string>
-    <string name="action_share">Compartilhar</string>
     <string name="action_settings">Configurações</string>
     <string name="action_about">Sobre</string>
     <string name="action_search">Pesquisar</string>
+    <string name="action_highlight">Destacar</string>
+    <string name="action_more_options">Mais opções</string>
 
     <!-- Leitor -->
     <string name="reader_typography">Aparência e tipografia</string>
@@ -49,6 +57,14 @@
     <string name="reader_search_hint">Localizar no artigo</string>
     <string name="reader_search_matches">%1$d de %2$d</string>
     <string name="reader_search_no_matches">Sem ocorrências</string>
+    <string name="reader_search_prev">Ocorrência anterior</string>
+    <string name="reader_search_next">Próxima ocorrência</string>
+    <string name="reader_page_prev">Página anterior</string>
+    <string name="reader_page_next">Próxima página</string>
+    <string name="reader_footer_section_format">Seção %1$d/%2$d</string>
+    <string name="reader_load_error">Não foi possível abrir este documento a partir do armazenamento local.</string>
+    <string name="reader_reprocess">Processar novamente</string>
+    <string name="reader_scanned_notice">Este PDF aparenta conter apenas imagens digitalizadas, sem texto selecionável; por isso, é exibido em seu leiaute original.</string>
 
     <!-- Painel de Aparência -->
     <string name="appearance_paper_theme">Superfície de papel</string>
@@ -96,8 +112,6 @@
     <string name="color_slate">Ardósia</string>
     <string name="color_terracotta">Terracota</string>
     <string name="original_pdf_page_indicator">PDF original, página %1$d de %2$d</string>
-    <string name="original_pdf_unavailable">A consulta sincronizada ao PDF original está disponível apenas para documentos importados em formato PDF.</string>
-    <string name="copied_to_clipboard">Trecho copiado para a área de transferência</string>
 
     <!-- Configurações -->
     <string name="settings_title">Configurações</string>

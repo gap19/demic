@@ -298,8 +298,8 @@ a.cite-link, a.asset-ref {
 }
 
 .equation-img {
-  max-width: 86%;
-  max-height: 22vh;
+  max-width: 100%;
+  max-height: 30vh;
   height: auto;
   object-fit: contain;
   display: block;

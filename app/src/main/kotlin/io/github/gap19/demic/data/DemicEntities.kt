@@ -1,5 +1,6 @@
 package io.github.gap19.demic.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -23,12 +24,19 @@ data class ArticleEntity(
     val currentAnchorId: String = "",
     val currentPdfPage: Int = 0,
     val addedAtEpochMs: Long,
-    val lastReadAtEpochMs: Long
+    val lastReadAtEpochMs: Long,
+    @ColumnInfo(defaultValue = "0") val currentCharOffset: Int = 0
 ) {
     companion object {
         const val STATUS_UNREAD = "UNREAD"
         const val STATUS_READING = "READING"
         const val STATUS_COMPLETED = "COMPLETED"
+
+        private val STATUS_RANK = mapOf(STATUS_UNREAD to 0, STATUS_READING to 1, STATUS_COMPLETED to 2)
+
+        /** Automatic progress may promote a status but never demote one chosen by the reader. */
+        fun promote(current: String, computed: String): String =
+            if ((STATUS_RANK[computed] ?: 0) > (STATUS_RANK[current] ?: 0)) computed else current
     }
 }
 
@@ -53,5 +61,7 @@ data class AnnotationEntity(
     val selectedText: String,
     val noteText: String,
     val colorKey: String,
-    val createdAtEpochMs: Long
+    val createdAtEpochMs: Long,
+    @ColumnInfo(defaultValue = "-1") val startOffset: Int = -1,
+    @ColumnInfo(defaultValue = "-1") val endOffset: Int = -1
 )

@@ -1,4 +1,4 @@
-import java.io.File
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -8,7 +8,24 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-val localReleaseKeystore = rootProject.file(".tooling/release.keystore")
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) file.inputStream().use { load(it) }
+}
+
+/** Release signing values come from local.properties or the environment, never from version control. */
+fun signingValue(propertyKey: String, envKey: String): String? =
+    localProperties.getProperty(propertyKey)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(envKey)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile = (signingValue("demic.storeFile", "DEMIC_STORE_FILE")
+    ?.let { rootProject.file(it) }
+    ?: rootProject.file(".tooling/release.keystore"))
+val releaseStorePassword = signingValue("demic.storePassword", "DEMIC_STORE_PASSWORD")
+val releaseKeyAlias = signingValue("demic.keyAlias", "DEMIC_KEY_ALIAS")
+val releaseKeyPassword = signingValue("demic.keyPassword", "DEMIC_KEY_PASSWORD")
+val releaseSigningAvailable = releaseStoreFile.isFile &&
+    releaseStorePassword != null && releaseKeyAlias != null && releaseKeyPassword != null
 
 android {
     namespace = "io.github.gap19.demic"
@@ -19,31 +36,32 @@ android {
         applicationId = "io.github.gap19.demic"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
-        if (localReleaseKeystore.exists()) {
+        if (releaseSigningAvailable) {
             create("release") {
-                storeFile = localReleaseKeystore
-                storePassword = System.getenv("DEMIC_STORE_PASSWORD") ?: "demic-release-key"
-                keyAlias = System.getenv("DEMIC_KEY_ALIAS") ?: "demic"
-                keyPassword = System.getenv("DEMIC_KEY_PASSWORD") ?: "demic-release-key"
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
             }
         }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            if (localReleaseKeystore.exists()) {
+            if (releaseSigningAvailable) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
@@ -104,4 +122,8 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     testImplementation(libs.junit)
+    androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.core)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
 }
