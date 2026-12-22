@@ -1,0 +1,31 @@
+# Gradle and build outputs
+.gradle/
+.kotlin/
+build/
+*/build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Local environment and SDK paths
+local.properties
+.tooling/
+
+# Signing material and compiled packages
+*.keystore
+*.jks
+*.apk
+*.aab
+
+# IDE files
+.idea/
+*.iml
+.vscode/
+
+# External test corpora and scratch outputs
+test-corpus-local/
+test-output/
+*.demic.epub
+
+# Prevent accidental inclusion of external PDFs anywhere except clean-room fixtures
+*.pdf
+!app/src/main/assets/sample/demic_sample_paper.pdf
+!core-reflow/src/test/resources/fixtures/*.pdf

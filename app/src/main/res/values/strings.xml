@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Demic</string>
+
+    <!-- Library -->
+    <string name="library_title">Library</string>
+    <string name="library_search_hint">Search by title or author</string>
+    <string name="library_import_button">Import PDF or EPUB</string>
+    <string name="library_empty_title">Your offline academic library is empty</string>
+    <string name="library_empty_body">Import a scientific PDF or EPUB stored on this device. All layout segmentation, reflow, and reading occur locally with no network access.</string>
+    <string name="library_load_sample">Load demonstration article</string>
+    <string name="library_filter_all">All</string>
+    <string name="library_filter_reading">Reading</string>
+    <string name="library_filter_unread">To read</string>
+    <string name="library_filter_completed">Completed</string>
+    <string name="library_pages_format">%1$d pages</string>
+    <string name="library_columns_format">%1$d col.</string>
+    <string name="library_progress_format">%1$d%% read</string>
+    <string name="library_importing_title">Processing document locally</string>
+    <string name="library_importing_progress">Analyzing page %1$d of %2$d</string>
+    <string name="library_delete_title">Remove document</string>
+    <string name="library_delete_message">Remove \"%1$s\" and its local annotations from the Demic library? Your original file outside the app remains untouched.</string>
+    <string name="library_mark_completed">Mark as completed</string>
+    <string name="library_mark_reading">Mark as reading</string>
+    <string name="library_delete_action">Remove</string>
+    <string name="library_import_error">Unable to process this file locally: %1$s</string>
+
+    <!-- Common Actions -->
+    <string name="action_back">Back</string>
+    <string name="action_close">Close</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_copy">Copy</string>
+    <string name="action_share">Share</string>
+    <string name="action_settings">Settings</string>
+    <string name="action_about">About</string>
+    <string name="action_search">Search</string>
+
+    <!-- Reader -->
+    <string name="reader_typography">Appearance and typography</string>
+    <string name="reader_contents">Contents and study notes</string>
+    <string name="reader_original_pdf">Original PDF</string>
+    <string name="reader_return_reflow">Reflow view</string>
+    <string name="reader_footer_page_format">PDF p. %1$d/%2$d</string>
+    <string name="reader_footer_minutes_format">%1$d min left</string>
+    <string name="reader_chapter_prev">Previous section</string>
+    <string name="reader_chapter_next">Next section</string>
+    <string name="reader_search_hint">Find in article</string>
+    <string name="reader_search_matches">%1$d of %2$d</string>
+    <string name="reader_search_no_matches">No matches</string>
+
+    <!-- Appearance Sheet -->
+    <string name="appearance_paper_theme">Paper surface</string>
+    <string name="theme_cream">Paper cream</string>
+    <string name="theme_sepia">Classic sepia</string>
+    <string name="theme_eink">Matte e-ink</string>
+    <string name="theme_night">OLED night</string>
+    <string name="theme_white">Editorial white</string>
+    <string name="appearance_warmth">Warm amber filter</string>
+    <string name="appearance_paper_grain">Paper grain texture</string>
+    <string name="appearance_brightness">Reader brightness</string>
+    <string name="appearance_brightness_system">System</string>
+    <string name="appearance_font_family">Typeface</string>
+    <string name="appearance_font_size">Font size</string>
+    <string name="appearance_line_spacing">Line spacing</string>
+    <string name="appearance_margins">Margins</string>
+    <string name="appearance_justify">Justified with hyphenation</string>
+    <string name="appearance_reading_mode">Reading flow</string>
+    <string name="appearance_mode_paginated">Paginated (Kindle)</string>
+    <string name="appearance_mode_scroll">Continuous scroll</string>
+    <string name="appearance_harmonize_figures">Blend figures with paper tone</string>
+
+    <!-- Academic Panels -->
+    <string name="panel_tab_toc">Sections</string>
+    <string name="panel_tab_assets">Figures and tables</string>
+    <string name="panel_tab_notes">Notes</string>
+    <string name="panel_toc_empty">No numbered sections were detected in this document.</string>
+    <string name="panel_assets_empty">No figures or tables were extracted from this document.</string>
+    <string name="panel_notes_empty">Select any passage while reading to highlight or record a study note.</string>
+    <string name="panel_export_markdown">Export notes as Markdown</string>
+    <string name="panel_page_tag">p. %1$d</string>
+
+    <!-- Citation and Selection Sheets -->
+    <string name="citation_sheet_title">Bibliographic reference</string>
+    <string name="citation_jump_references">Go to References</string>
+    <string name="selection_sheet_title">Passage actions</string>
+    <string name="selection_highlight_label">Highlight tone</string>
+    <string name="selection_note_hint">Add an optional study note for this passage</string>
+    <string name="selection_save_highlight">Save highlight</string>
+    <string name="selection_open_original">View paragraph in original PDF</string>
+    <string name="color_ochre">Ochre</string>
+    <string name="color_sage">Sage</string>
+    <string name="color_slate">Slate</string>
+    <string name="color_terracotta">Terracotta</string>
+    <string name="original_pdf_page_indicator">Original PDF, page %1$d of %2$d</string>
+    <string name="original_pdf_unavailable">Original PDF mirror is only available for documents imported from PDF files.</string>
+    <string name="copied_to_clipboard">Passage copied to clipboard</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_language_section">Application language</string>
+    <string name="settings_language_description">By default, Demic uses Brazilian Portuguese when the Android device is configured for Brazilian Portuguese, and English for all other device languages. You may select either language manually below.</string>
+    <string name="settings_language_system">Follow device language</string>
+    <string name="settings_language_pt_br">Português (Brasil)</string>
+    <string name="settings_language_en">English</string>
+    <string name="settings_reading_section">Hardware and display</string>
+    <string name="settings_volume_keys">Turn pages with volume buttons</string>
+    <string name="settings_volume_keys_desc">Use physical volume up and volume down keys while in paginated mode.</string>
+    <string name="settings_keep_screen_on">Keep screen awake while reading</string>
+    <string name="settings_keep_screen_on_desc">Prevents display timeout during uninterrupted study sessions.</string>
+    <string name="settings_privacy_section">Offline guarantee</string>
+    <string name="settings_privacy_summary">This application does not declare Android network permissions (INTERNET or ACCESS_NETWORK_STATE). No documents, notes, or diagnostics can leave this device.</string>
+
+    <!-- About and Legal Disclaimer -->
+    <string name="about_title">About Demic</string>
+    <string name="about_version_format">Version %1$s</string>
+    <string name="about_summary">Demic is an open-source, strictly offline Android reader built for studying academic PDFs and EPUB documents on compact screens up to seven inches.</string>
+    <string name="about_disclaimer_heading">Disclaimer of Warranty and Limitation of Liability</string>
+    <string name="about_disclaimer_body">This software is shared publicly and free of charge under the MIT License, strictly \"as is\", solely with the intention of being useful to third parties, without warranties or representations of any kind, whether express or implied, including merchantability, fitness for a particular purpose, or non-infringement. The author is completely exempt from any responsibility or liability whatsoever for direct, indirect, incidental, academic, technical, or legal damages or losses arising from the use or inability to use this application, including layout or text extraction inaccuracies, omitted mathematical symbols or citations, or local storage loss. Demic operates exclusively offline without network permissions and does not supply, host, or transmit documents. Each user bears sole legal and ethical responsibility for the acquisition, possession, copyright compliance, and authorized use of all files opened locally on their device.</string>
+    <string name="about_license_heading">Open-Source License (MIT)</string>
+    <string name="about_license_body">Copyright (c) 2026 Gabriel Aleixo. Licensed under the MIT License. Source code is publicly available at github.com/gap19/demic.</string>
+    <string name="about_third_party_heading">Third-Party Open-Source Components</string>
+    <string name="about_third_party_body">PDFBox-Android (Apache License 2.0); AndroidX, Jetpack Compose, Room, and WebKit (Apache License 2.0); Jsoup (MIT License); Kotlin Standard Library and Coroutines (Apache License 2.0); Literata, Source Serif 4, Inter, and Atkinson Hyperlegible typefaces (SIL Open Font License 1.1).</string>
+</resources>

@@ -1,0 +1,85 @@
+# Demic
+
+Offline, open-source Android reader designed for reading academic PDF articles and EPUB documents on compact screens up to seven inches.
+
+## Overview
+
+Scientific articles are commonly typeset in multi-column A4 or US Letter layouts intended for printed paper or wide desktop monitors. Reading these files on compact mobile screens ordinarily requires constant horizontal panning and repeated pinch zooming.
+
+Demic runs a deterministic layout segmentation and typographic reflow engine entirely on the user's device, with zero network access and zero integration with remote services or artificial intelligence APIs.
+
+### Main Capabilities
+
+- Local layout analysis for single-column, two-column, and mixed-layout academic PDFs (adaptive XY-Cut zone segmentation).
+- Statistical removal of repetitive running headers, footers, page numbers, peer-review line numbers, and rotated lateral margin stamps.
+- Visual extraction of article titles and authors from page typography, filtering out common word-processor template metadata artifacts.
+- Bilingual dehyphenation (English and Brazilian Portuguese), preserving Portuguese enclitic pronouns and known compound terms across line breaks.
+- Inline mathematical variables, superscripts, and subscripts in reflowed text, paired with high-resolution transparent-ink rendering for isolated display equations.
+- Detection of embedded images and PDF vector graphics (such as charts and diagrams) with caption pairing, high-DPI cropping, and pinch-to-zoom inspection.
+- Responsive academic table rendering with horizontal scrolling and one-tap access to the original 300 DPI table snapshot.
+- Interactive bibliographic citation previews supporting IEEE/ACM numeric brackets, SBC author-year brackets, APA/ABNT parenthetical citations, and native PDF internal links.
+- Paper comfort engine with five calibrated surfaces (Paper Cream, Classic Sepia, Matte E-Ink, OLED Night, and Editorial White), adjustable warm amber filter, subtle monochrome paper grain texture, reader-scoped brightness control, and figure blending.
+- Paginated reading flow (tap zones, horizontal swipe, physical volume buttons, and pinch-to-scale font size) alongside continuous scroll mode.
+- Synchronized Original PDF Mirror: one tap switches to the exact corresponding original PDF page with the active paper filter applied.
+- Local library, highlights, study notes, in-article search, and Markdown notes export.
+- Bilingual interface: automatically adopts Brazilian Portuguese when the Android device is configured for `pt-BR`, and English for all other device locales, with a manual override in Settings.
+- Companion offline JVM command-line tool (`:cli-jvm`) sharing the same `:core-reflow` engine for local layout inspection and batch conversion to open `.demic.epub` packages.
+
+## Strictly Offline Architecture
+
+Demic declares no network permissions. Both `android.permission.INTERNET` and `android.permission.ACCESS_NETWORK_STATE` are explicitly stripped from the merged Android manifest via `tools:node="remove"`. The local typographic rendering canvas disables network loading and serves local assets exclusively through `WebViewAssetLoader`. See [PRIVACY.md](PRIVACY.md) for verification instructions using `aapt2`.
+
+## Repository Structure
+
+- `:core-reflow`: Pure Kotlin deterministic PDF layout analysis, citation linker, and EPUB 3 / `.demic.epub` package engine.
+- `:app`: Native Android application built with Kotlin, Jetpack Compose, Room, PDFBox-Android (Apache-2.0), native Android `PdfRenderer`, and SIL OFL-1.1 typefaces (Literata, Source Serif 4, Inter, and Atkinson Hyperlegible).
+- `:cli-jvm`: Offline desktop JVM command-line tool using Apache PDFBox (Apache-2.0) for batch conversion and local regression auditing.
+
+## Building from Source
+
+Requirements: JDK 21 and Android SDK (API 35, Build Tools 35.0.0).
+
+```bash
+./gradlew :core-reflow:test :cli-jvm:test :app:testDebugUnitTest
+./gradlew :app:assembleDebug
+```
+
+To use the offline JVM command-line converter:
+
+```bash
+./gradlew :cli-jvm:run --args="convert /path/to/paper.pdf --out /path/to/paper.demic.epub"
+```
+
+## Disclaimer of Warranty and Limitation of Liability
+
+This software is shared publicly and free of charge under the MIT License, strictly "as is", solely with the intention of being useful to third parties, without warranties or representations of any kind, whether express or implied, including merchantability, fitness for a particular purpose, typographic accuracy, or non-infringement. The author is completely exempt from any responsibility or liability whatsoever for direct, indirect, incidental, academic, technical, or legal damages or losses arising from the use or inability to use this software, including extraction or reflow inaccuracies, omitted mathematical symbols or bibliographic references, or loss of locally stored data. Demic operates exclusively offline without network permissions and does not supply, host, or transmit documents. Each user bears sole legal and ethical responsibility for the acquisition, possession, copyright compliance, and authorized use of all files opened locally on their device.
+
+---
+
+## Versão em Português (Brasil)
+
+O Demic é um leitor acadêmico de código aberto para Android, integralmente offline, concebido para a leitura confortável de artigos científicos em PDF e documentos EPUB em telas móveis compactas de até sete polegadas.
+
+### Principais Recursos
+
+- Análise geométrica local para PDFs acadêmicos de uma coluna, duas colunas e leiautes mistos por segmentação adaptativa XY-Cut.
+- Remoção estatística de cabeçalhos e rodapés repetitivos, numeração isolada de páginas, números de linha de revisão por pares e carimbos verticais de margem.
+- Extração visual do título e da autoria diretamente da tipografia da primeira página, descartando metadados residuais de modelos de edição.
+- Desifenização bilíngue (português brasileiro e inglês), com preservação de próclises e ênclises pronominais em português e de compostos hifenizados conhecidos.
+- Preservação de variáveis matemáticas inline, sobrescritos e subscritos no texto refluído, combinada à renderização em alta definição com tinta transparente para equações isoladas em bloco.
+- Detecção de imagens embutidas e gráficos vetoriais do PDF com pareamento de legendas, recorte em alta resolução e ampliação por pinça.
+- Reconstrução de tabelas acadêmicas com rolagem horizontal e acesso imediato ao recorte original em 300 DPI.
+- Consulta rápida de referências bibliográficas em painel inferior para citações numéricas (IEEE/ACM), autor-ano entre colchetes (padrão SBC), autor-ano entre parênteses (APA/ABNT) e vínculos internos nativos do PDF.
+- Motor de conforto visual em cinco perfis de papel (Creme Papel, Sépia Clássico, Tinta Eletrônica Fosca, Noturno OLED e Branco Editorial), filtro contínuo de luz âmbar, textura sutil de fibra de papel, controle próprio de brilho e harmonização cromática de figuras.
+- Modo paginado (toque nas bordas, deslize horizontal, teclas físicas de volume e gesto de pinça para ajuste de fonte) e modo de rolagem contínua.
+- Espelho sincronizado do PDF original: um toque exibe a página exata do documento original mantendo o filtro de papel ativo.
+- Biblioteca local offline, destaques, notas de estudo, busca interna no artigo e exportação do fichamento em Markdown.
+- Interface integralmente bilíngue: segue automaticamente o idioma português brasileiro quando o sistema Android estiver configurado em `pt-BR` e o inglês em todos os demais casos, com seleção manual disponível exclusivamente no menu de Configurações.
+
+### Isenção de Garantia e Limitação Integral de Responsabilidade
+
+Este software é compartilhado publicamente e de forma gratuita sob a Licença MIT, estritamente no estado em que se encontra ("as is"), exclusivamente com a intenção de ser útil a terceiros, sem garantias ou declarações de qualquer natureza, expressas ou implícitas, incluindo adequação a fins específicos, precisão editorial ou ausência de infrações. O autor fica integralmente isento de toda e qualquer responsabilidade civil, acadêmica, técnica ou jurídica por danos diretos, indiretos ou incidentais, perdas de dados, imprecisões de extração ou refluxo tipográfico, omissões de símbolos matemáticos ou citações bibliográficas. O Demic opera exclusivamente de modo offline, não declara permissões de rede e não fornece, hospeda nem transmite arquivos. Cabe exclusivamente a cada pessoa usuária a responsabilidade legal e ética pela obtenção, posse, conformidade autoral e uso legítimo dos documentos abertos localmente em seu dispositivo.
+
+## License
+
+Copyright (c) 2026 Gabriel Aleixo. Released under the [MIT License](LICENSE). Third-party open-source component notices are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
