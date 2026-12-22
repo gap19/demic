@@ -97,14 +97,18 @@ fun OriginalPdfMirrorView(
         if (rendered != null) bitmap = rendered
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(paperBg)
             .blockUnderlyingTouches()
-            .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -169,7 +173,6 @@ fun OriginalPdfMirrorView(
                         }
                 )
             }
-            PaperLightOverlay(warmthLevel = preferences.warmthLevel, paperGrainLevel = preferences.paperGrainLevel)
         }
 
         HorizontalDivider(thickness = 0.5.dp, color = paperFg.copy(alpha = 0.14f))
@@ -200,5 +203,7 @@ fun OriginalPdfMirrorView(
                 )
             }
         }
+        }
+        PaperLightOverlay(warmthLevel = preferences.warmthLevel, paperGrainLevel = preferences.paperGrainLevel)
     }
 }

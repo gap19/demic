@@ -8,6 +8,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
+import android.os.Build
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
@@ -98,6 +99,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -106,10 +108,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.toArgb
 import androidx.webkit.WebViewAssetLoader
 import io.github.gap19.demic.R
+import io.github.gap19.demic.ui.theme.blendedPaperSurfaceArgb
 import io.github.gap19.demic.core.model.DemicManifest
 import io.github.gap19.demic.core.model.ReferenceEntry
 import io.github.gap19.demic.data.AnnotationEntity
@@ -801,14 +807,20 @@ fun ReaderScreen(
         }
     }
 
+    val sheetContainerColor = remember(preferences.paperTheme, preferences.warmthLevel) {
+        Color(blendedPaperSurfaceArgb(preferences.paperTheme, preferences.warmthLevel))
+    }
+
     if (showAppearanceSheet) {
-        ModalBottomSheet(onDismissRequest = { showAppearanceSheet = false }, containerColor = MaterialTheme.colorScheme.surface) {
+        ModalBottomSheet(onDismissRequest = { showAppearanceSheet = false }, containerColor = sheetContainerColor) {
+            SyncDialogNavigationBar(isDark = preferences.paperTheme.isDark, surfaceColor = sheetContainerColor)
             AppearanceBottomSheetContent(preferences = preferences, onUpdate = onUpdatePreferences)
         }
     }
 
     if (showNavigationSheet && manifest != null) {
-        ModalBottomSheet(onDismissRequest = { showNavigationSheet = false }, containerColor = MaterialTheme.colorScheme.surface) {
+        ModalBottomSheet(onDismissRequest = { showNavigationSheet = false }, containerColor = sheetContainerColor) {
+            SyncDialogNavigationBar(isDark = preferences.paperTheme.isDark, surfaceColor = sheetContainerColor)
             NavigationBottomSheetContent(
                 manifest = manifest,
                 annotations = annotations,
@@ -838,7 +850,8 @@ fun ReaderScreen(
     }
 
     if (activeCitations.isNotEmpty()) {
-        ModalBottomSheet(onDismissRequest = { activeCitations = emptyList() }, containerColor = MaterialTheme.colorScheme.surface) {
+        ModalBottomSheet(onDismissRequest = { activeCitations = emptyList() }, containerColor = sheetContainerColor) {
+            SyncDialogNavigationBar(isDark = preferences.paperTheme.isDark, surfaceColor = sheetContainerColor)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -880,7 +893,8 @@ fun ReaderScreen(
     }
 
     activeSelection?.let { sel ->
-        ModalBottomSheet(onDismissRequest = { activeSelection = null }, containerColor = MaterialTheme.colorScheme.surface) {
+        ModalBottomSheet(onDismissRequest = { activeSelection = null }, containerColor = sheetContainerColor) {
+            SyncDialogNavigationBar(isDark = preferences.paperTheme.isDark, surfaceColor = sheetContainerColor)
             PassageActionSheetContent(
                 selection = sel,
                 canOpenOriginalPdf = isPdf,
@@ -1488,53 +1502,80 @@ private fun ZoomableAssetOverlay(
 
     BackHandler { onDismiss() }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(paperBg)
             .blockUnderlyingTouches()
-            .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
-        Row(modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.End) {
-            IconButton(onClick = onDismiss) {
-                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close), tint = paperFg)
-            }
-        }
-        Box(
+        Column(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .zoomPan(zoom),
-            contentAlignment = Alignment.Center
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
         ) {
-            val bmp = bitmap
-            if (bmp == null) {
-                CircularProgressIndicator(color = paperFg, strokeWidth = 1.5.dp)
-            } else {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = caption,
-                    contentScale = ContentScale.Fit,
-                    colorFilter = ColorFilter.colorMatrix(matrix),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(12.dp)
-                        .graphicsLayer {
-                            scaleX = zoom.scale
-                            scaleY = zoom.scale
-                            translationX = zoom.offset.x
-                            translationY = zoom.offset.y
-                        }
-                )
+            Row(modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.End) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close), tint = paperFg)
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .zoomPan(zoom),
+                contentAlignment = Alignment.Center
+            ) {
+                val bmp = bitmap
+                if (bmp == null) {
+                    CircularProgressIndicator(color = paperFg, strokeWidth = 1.5.dp)
+                } else {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = caption,
+                        contentScale = ContentScale.Fit,
+                        colorFilter = ColorFilter.colorMatrix(matrix),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(12.dp)
+                            .graphicsLayer {
+                                scaleX = zoom.scale
+                                scaleY = zoom.scale
+                                translationX = zoom.offset.x
+                                translationY = zoom.offset.y
+                            }
+                    )
+                }
+            }
+            if (caption.isNotBlank()) {
+                HorizontalDivider(thickness = 0.5.dp, color = paperFg.copy(alpha = 0.14f))
+                Text(caption, style = MaterialTheme.typography.bodySmall, color = paperFg.copy(alpha = 0.85f), modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp))
             }
         }
-        if (caption.isNotBlank()) {
-            HorizontalDivider(thickness = 0.5.dp, color = paperFg.copy(alpha = 0.14f))
-            Text(caption, style = MaterialTheme.typography.bodySmall, color = paperFg.copy(alpha = 0.85f), modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp))
+        PaperLightOverlay(warmthLevel = preferences.warmthLevel, paperGrainLevel = preferences.paperGrainLevel)
+    }
+}
+
+@Composable
+private fun SyncDialogNavigationBar(isDark: Boolean, surfaceColor: Color) {
+    val view = LocalView.current
+    val argb = surfaceColor.toArgb()
+    LaunchedEffect(view, isDark, argb) {
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window ?: return@LaunchedEffect
+        @Suppress("DEPRECATION")
+        run {
+            dialogWindow.navigationBarColor = argb
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            @Suppress("DEPRECATION")
+            dialogWindow.navigationBarDividerColor = android.graphics.Color.TRANSPARENT
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            dialogWindow.isNavigationBarContrastEnforced = false
+        }
+        WindowCompat.getInsetsController(dialogWindow, view).isAppearanceLightNavigationBars = !isDark
     }
 }
 

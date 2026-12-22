@@ -1,10 +1,14 @@
 package io.github.gap19.demic
 
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -35,6 +39,7 @@ import io.github.gap19.demic.ui.reader.ReaderScreen
 import io.github.gap19.demic.ui.settings.AboutScreen
 import io.github.gap19.demic.ui.settings.SettingsScreen
 import io.github.gap19.demic.ui.theme.DemicTheme
+import io.github.gap19.demic.ui.theme.blendedPaperSurfaceArgb
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -66,7 +71,11 @@ class MainActivity : AppCompatActivity() {
         AppLocaleManager.apply(prefsRepo.load().languagePreference)
 
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        val initialPrefs = prefsRepo.load()
+        applySystemBars(
+            darkBars = initialPrefs.paperTheme.isDark,
+            surfaceArgb = blendedPaperSurfaceArgb(initialPrefs.paperTheme, initialPrefs.warmthLevel)
+        )
 
         // A recreated activity (rotation, language change) must not import the launch document again.
         if (savedInstanceState == null) handleIncomingIntent(intent)
@@ -89,6 +98,11 @@ class MainActivity : AppCompatActivity() {
             val activeReader = routeName == RouteNames.READER && openArticleId != null
             val systemDark = isSystemInDarkTheme()
             val darkChrome = if (activeReader) prefs.paperTheme.isDark else prefs.paperTheme.isDark || systemDark
+            val windowSurfaceArgb = when {
+                activeReader -> blendedPaperSurfaceArgb(prefs.paperTheme, prefs.warmthLevel)
+                darkChrome && !prefs.paperTheme.isDark -> 0xFF141312.toInt()
+                else -> prefs.paperTheme.bgHex.toInt()
+            }
 
             LaunchedEffect(activeReader) { currentlyInReader = activeReader }
 
@@ -96,11 +110,9 @@ class MainActivity : AppCompatActivity() {
                 routeName = RouteNames.LIBRARY
             }
 
-            // Synchronize system bar icons, window brightness, and keep-screen-on state.
-            LaunchedEffect(darkChrome, prefs.customBrightness, prefs.keepScreenOn, activeReader) {
-                val controller = WindowCompat.getInsetsController(window, window.decorView)
-                controller.isAppearanceLightStatusBars = !darkChrome
-                controller.isAppearanceLightNavigationBars = !darkChrome
+            // Synchronize system bars, window surface, brightness, and keep-screen-on state.
+            LaunchedEffect(darkChrome, windowSurfaceArgb, prefs.customBrightness, prefs.keepScreenOn, activeReader) {
+                applySystemBars(darkBars = darkChrome, surfaceArgb = windowSurfaceArgb)
 
                 val lp = window.attributes
                 lp.screenBrightness = if (activeReader && prefs.customBrightness >= 0f) {
@@ -248,6 +260,39 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    private fun applySystemBars(darkBars: Boolean, surfaceArgb: Int) {
+        val statusStyle = if (darkBars) {
+            SystemBarStyle.dark(Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        }
+        val navStyle = if (darkBars) {
+            SystemBarStyle.dark(surfaceArgb)
+        } else {
+            SystemBarStyle.light(surfaceArgb, surfaceArgb)
+        }
+        enableEdgeToEdge(statusBarStyle = statusStyle, navigationBarStyle = navStyle)
+        window.setBackgroundDrawable(ColorDrawable(surfaceArgb))
+        window.decorView.setBackgroundColor(surfaceArgb)
+        @Suppress("DEPRECATION")
+        run {
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = surfaceArgb
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            @Suppress("DEPRECATION")
+            window.navigationBarDividerColor = surfaceArgb
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            @Suppress("DEPRECATION")
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = !darkBars
+        controller.isAppearanceLightNavigationBars = !darkBars
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
