@@ -1,6 +1,7 @@
 package io.github.gap19.demic.ui.reader
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -46,7 +47,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.gap19.demic.R
 import io.github.gap19.demic.data.ReaderPreferences
-import io.github.gap19.demic.pdf.AndroidPdfDocumentProbe
+import io.github.gap19.demic.pdf.PdfPageRenderSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -71,22 +72,27 @@ fun OriginalPdfMirrorView(
         ColorMatrix(buildPdfPaperColorMatrix(preferences.paperTheme).array)
     }
 
-    LaunchedEffect(pdfFile.absolutePath, currentPage) {
-        isLoading = true
-        val prev = bitmap
-        val rendered = withContext(Dispatchers.IO) {
-            AndroidPdfDocumentProbe.renderFullPageBitmap(pdfFile, currentPage, 1600)
-        }
-        bitmap = rendered
-        prev?.recycle()
-        isLoading = false
+    val renderSession = remember(pdfFile.absolutePath) {
+        if (pdfFile.isFile) PdfPageRenderSession(pdfFile) else null
     }
 
-    DisposableEffect(Unit) {
+    BackHandler {
+        onCloseToReflow(currentPage)
+    }
+
+    DisposableEffect(renderSession) {
         onDispose {
-            bitmap?.recycle()
-            bitmap = null
+            renderSession?.close()
         }
+    }
+
+    LaunchedEffect(renderSession, currentPage) {
+        isLoading = true
+        val rendered = withContext(Dispatchers.IO) {
+            renderSession?.renderPage(currentPage, 1600)
+        }
+        bitmap = rendered
+        isLoading = false
     }
 
     Column(

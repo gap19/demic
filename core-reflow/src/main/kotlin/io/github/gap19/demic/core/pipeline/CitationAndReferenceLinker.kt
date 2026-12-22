@@ -51,6 +51,18 @@ class CitationAndReferenceLinker {
             }
         }
 
+        // Index pages that host bibliography entries from native PDF internal links (e.g. hyperref)
+        val refPageTargets = mutableSetOf<Int>()
+        for (links in pageLinks.values) {
+            for (link in links) {
+                val targetPage = link.targetPageIndex ?: continue
+                if (targetPage in refPageOrder) {
+                    refPageTargets.add(targetPage)
+                }
+            }
+        }
+        val allowLooseAuthorYearMatch = refPageTargets.isNotEmpty() || byAuthorYear.isNotEmpty()
+
         // Build asset lookup map ("figure 1" -> fig_1, "table 2" -> tbl_2, etc.)
         val assetLookup = mutableMapOf<String, String>()
         for (fig in figures) {
@@ -72,7 +84,7 @@ class CitationAndReferenceLinker {
                     newSpans.add(span)
                     continue
                 }
-                val (rewritten, count) = linkPlainText(span.text, byNumber, byAuthorYear, assetLookup)
+                val (rewritten, count) = linkPlainText(span.text, byNumber, byAuthorYear, assetLookup, allowLooseAuthorYearMatch)
                 linkedCount += count
                 newSpans.addAll(rewritten)
             }
@@ -90,7 +102,8 @@ class CitationAndReferenceLinker {
         text: String,
         byNumber: Map<String, String>,
         byAuthorYear: Map<String, List<String>>,
-        assetLookup: Map<String, String>
+        assetLookup: Map<String, String>,
+        allowLooseAuthorYearMatch: Boolean
     ): Pair<List<InlineSpan>, Int> {
         if (text.isEmpty()) return listOf(InlineSpan.Plain(text)) to 0
 
@@ -109,7 +122,7 @@ class CitationAndReferenceLinker {
         }
 
         // B. SBC square-bracket author-year citations: [Diirr et al. 2022], [Diirr e Cappelli 2019]
-        if (byAuthorYear.isNotEmpty()) {
+        if (allowLooseAuthorYearMatch && byAuthorYear.isNotEmpty()) {
             for (m in SBC_BRACKET_AUTHOR_YEAR_REGEX.findAll(text)) {
                 val ids = resolveAuthorYearCluster(m.groupValues[1], byAuthorYear)
                 if (ids.isNotEmpty()) {
@@ -233,19 +246,24 @@ class CitationAndReferenceLinker {
         val head = cleaned.take(90)
         val surnames = LinkedHashSet<String>()
 
-        // Pattern 1: "Surname, A." or "SURNAME, A." (ABNT / SBC / APA)
-        Regex("^([A-Z\u00c0-\u00dd][A-Za-z\u00c0-\u00ff'-]{1,28})(?:\\s+[A-Z\u00c0-\u00dd][A-Za-z\u00c0-\u00ff'-]{1,24})?\\s*,").find(head)?.let {
+        // Pattern 1: "Surname, A." or "SURNAME, A." (ABNT / SBC / APA), including hyphenated surnames
+        Regex("^([A-Z\u00c0-\u00dd][A-Za-z\u00c0-\u00ff'-]{1,32})(?:\\s+[A-Z\u00c0-\u00dd][A-Za-z\u00c0-\u00ff'-]{1,24})?\\s*,").find(head)?.let {
             val words = it.groupValues[1].split(' ')
-            surnames.add(normalizeSurname(words.first()))
-            if (words.size > 1) surnames.add(normalizeSurname(words.last()))
+            addSurnameVariants(surnames, words.first())
+            if (words.size > 1) addSurnameVariants(surnames, words.last())
         }
 
         // Pattern 2: "First Surname and ..." (IEEE / ACM)
         val beforeFirstCommaOrAnd = head.substringBefore(',').substringBefore(" and ").substringBefore(" e ").trim()
         val tokens = beforeFirstCommaOrAnd.split(Regex("\\s+")).filter { it.length >= 2 && it.any { c -> c.isLetter() } }
         if (tokens.isNotEmpty()) {
-            surnames.add(normalizeSurname(tokens.last().trimEnd('.')))
-            surnames.add(normalizeSurname(tokens.first().trimEnd('.')))
+            addSurnameVariants(surnames, tokens.last().trimEnd('.'))
+            addSurnameVariants(surnames, tokens.first().trimEnd('.'))
+        }
+
+        // Pattern 3: Institutional acronyms (e.g. SBC, ISO, IEEE, UNIRIO)
+        Regex("^([A-Z]{2,10})\\b").find(head)?.let {
+            surnames.add(it.groupValues[1].lowercase())
         }
 
         val keys = mutableListOf<String>()
@@ -255,6 +273,16 @@ class CitationAndReferenceLinker {
             }
         }
         return keys.distinct()
+    }
+
+    private fun addSurnameVariants(target: MutableSet<String>, raw: String) {
+        val cleaned = raw.trim().trimEnd('.')
+        val fullNorm = normalizeSurname(cleaned)
+        if (fullNorm.length >= 2) target.add(fullNorm)
+        if (cleaned.contains('-')) {
+            val firstPart = normalizeSurname(cleaned.substringBefore('-'))
+            if (firstPart.length >= 2) target.add(firstPart)
+        }
     }
 
     private fun normalizeSurname(raw: String): String {

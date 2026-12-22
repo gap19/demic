@@ -1,6 +1,7 @@
 package io.github.gap19.demic.core.pipeline
 
 import io.github.gap19.demic.core.model.GlyphPosition
+import io.github.gap19.demic.core.model.GlyphSpacing
 import io.github.gap19.demic.core.model.NormalizedRect
 import io.github.gap19.demic.core.model.ProbedPage
 import kotlin.math.abs
@@ -342,16 +343,8 @@ class ColumnLayoutSegmenter {
         val sb = StringBuilder()
         var prev: GlyphPosition? = null
         for (g in glyphs) {
-            if (prev != null) {
-                val gap = g.x - prev.xEnd
-                val thresh = if (prev.spaceWidth > 0.5f) {
-                    maxOf(1.5f, prev.spaceWidth * 0.52f)
-                } else {
-                    maxOf(1.5f, prev.fontSizePt * 0.26f)
-                }
-                if (gap > thresh && !sb.endsWith(" ") && g.unicode != " ") {
-                    sb.append(' ')
-                }
+            if (prev != null && GlyphSpacing.shouldInsertSpace(prev, g)) {
+                sb.append(' ')
             }
             sb.append(g.unicode)
             prev = g

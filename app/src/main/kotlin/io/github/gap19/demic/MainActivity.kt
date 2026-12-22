@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -13,12 +14,13 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
-import io.github.gap19.demic.data.ArticleEntity
 import io.github.gap19.demic.data.LibraryRepository
 import io.github.gap19.demic.data.ReaderPreferencesRepository
 import io.github.gap19.demic.data.ReadingFlowMode
@@ -32,11 +34,11 @@ import io.github.gap19.demic.ui.theme.DemicTheme
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 
-private sealed class DemicRoute {
-    data object Library : DemicRoute()
-    data class Reader(val article: ArticleEntity) : DemicRoute()
-    data object Settings : DemicRoute()
-    data object About : DemicRoute()
+private object RouteNames {
+    const val LIBRARY = "library"
+    const val READER = "reader"
+    const val SETTINGS = "settings"
+    const val ABOUT = "about"
 }
 
 class MainActivity : AppCompatActivity() {
@@ -63,12 +65,17 @@ class MainActivity : AppCompatActivity() {
             val articles by libraryRepo.observeArticles().collectAsState(initial = emptyList())
             val scope = rememberCoroutineScope()
 
-            var route by remember { mutableStateOf<DemicRoute>(DemicRoute.Library) }
+            var routeName by rememberSaveable { mutableStateOf(RouteNames.LIBRARY) }
+            var openArticleId by rememberSaveable { mutableStateOf<String?>(null) }
             var importProgress by remember { mutableStateOf<ImportProgressState?>(null) }
             var importError by remember { mutableStateOf<String?>(null) }
 
-            val activeReader = route is DemicRoute.Reader
+            val activeReader = routeName == RouteNames.READER && openArticleId != null
             currentlyInReader = activeReader
+
+            BackHandler(enabled = routeName != RouteNames.LIBRARY && !activeReader) {
+                routeName = RouteNames.LIBRARY
+            }
 
             // Synchronize system bars, window brightness, and keep-screen-on state
             LaunchedEffect(prefs.paperTheme, prefs.customBrightness, prefs.keepScreenOn, activeReader) {
@@ -99,7 +106,8 @@ class MainActivity : AppCompatActivity() {
                             importProgress = ImportProgressState(cur, tot)
                         }
                         importProgress = null
-                        route = DemicRoute.Reader(imported)
+                        openArticleId = imported.id
+                        routeName = RouteNames.READER
                     } catch (e: Exception) {
                         importProgress = null
                         importError = getString(R.string.library_import_error, e.message ?: e::class.java.simpleName)
@@ -122,8 +130,8 @@ class MainActivity : AppCompatActivity() {
             }
 
             DemicTheme(paperTheme = prefs.paperTheme) {
-                when (val current = route) {
-                    DemicRoute.Library -> {
+                when (routeName) {
+                    RouteNames.LIBRARY -> {
                         LibraryScreen(
                             articles = articles,
                             importProgress = importProgress,
@@ -140,7 +148,8 @@ class MainActivity : AppCompatActivity() {
                                             importProgress = ImportProgressState(cur, tot)
                                         }
                                         importProgress = null
-                                        route = DemicRoute.Reader(sample)
+                                        openArticleId = sample.id
+                                        routeName = RouteNames.READER
                                     } catch (e: Exception) {
                                         importProgress = null
                                         importError = getString(R.string.library_import_error, e.message ?: "Error")
@@ -148,7 +157,8 @@ class MainActivity : AppCompatActivity() {
                                 }
                             },
                             onOpenArticle = { article ->
-                                route = DemicRoute.Reader(article)
+                                openArticleId = article.id
+                                routeName = RouteNames.READER
                             },
                             onUpdateStatus = { article, status ->
                                 scope.launch { libraryRepo.updateStatus(article.id, status) }
@@ -156,24 +166,35 @@ class MainActivity : AppCompatActivity() {
                             onDeleteArticle = { article ->
                                 scope.launch { libraryRepo.deleteArticle(article) }
                             },
-                            onOpenSettings = { route = DemicRoute.Settings },
-                            onOpenAbout = { route = DemicRoute.About }
+                            onOpenSettings = { routeName = RouteNames.SETTINGS },
+                            onOpenAbout = { routeName = RouteNames.ABOUT }
                         )
                     }
 
-                    is DemicRoute.Reader -> {
-                        val latestArticle = articles.firstOrNull { it.id == current.article.id } ?: current.article
-                        ReaderScreen(
-                            article = latestArticle,
-                            repository = libraryRepo,
-                            preferences = prefs,
-                            volumePageTurnEvents = volumeTurnFlow,
-                            onUpdatePreferences = { transform -> prefsRepo.update(transform) },
-                            onBack = { route = DemicRoute.Library }
-                        )
+                    RouteNames.READER -> {
+                        val targetId = openArticleId
+                        val resolved = articles.firstOrNull { it.id == targetId }
+                        if (targetId != null && resolved != null) {
+                            key(targetId) {
+                                val stableInitialArticle = remember(targetId) { resolved }
+                                ReaderScreen(
+                                    article = stableInitialArticle,
+                                    repository = libraryRepo,
+                                    preferences = prefs,
+                                    volumePageTurnEvents = volumeTurnFlow,
+                                    onUpdatePreferences = { transform -> prefsRepo.update(transform) },
+                                    onBack = {
+                                        openArticleId = null
+                                        routeName = RouteNames.LIBRARY
+                                    }
+                                )
+                            }
+                        } else if (articles.isNotEmpty() && targetId == null) {
+                            routeName = RouteNames.LIBRARY
+                        }
                     }
 
-                    DemicRoute.Settings -> {
+                    RouteNames.SETTINGS -> {
                         SettingsScreen(
                             preferences = prefs,
                             onLanguageSelected = { langPref ->
@@ -181,13 +202,13 @@ class MainActivity : AppCompatActivity() {
                                 AppLocaleManager.apply(langPref)
                             },
                             onUpdatePreferences = { transform -> prefsRepo.update(transform) },
-                            onBack = { route = DemicRoute.Library }
+                            onBack = { routeName = RouteNames.LIBRARY }
                         )
                     }
 
-                    DemicRoute.About -> {
+                    RouteNames.ABOUT -> {
                         AboutScreen(
-                            onBack = { route = DemicRoute.Library }
+                            onBack = { routeName = RouteNames.LIBRARY }
                         )
                     }
                 }

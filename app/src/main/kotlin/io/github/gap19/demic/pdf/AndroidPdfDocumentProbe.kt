@@ -32,6 +32,7 @@ import io.github.gap19.demic.core.model.PdfOutlineItem
 import io.github.gap19.demic.core.model.ProbedPage
 import io.github.gap19.demic.core.pipeline.PdfDocumentProbe
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.abs
@@ -181,11 +182,13 @@ class AndroidPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
                 val angleRad = atan2(matrix.shearY.toDouble(), matrix.scaleX.toDouble())
                 val angleDeg = Math.toDegrees(angleRad).toFloat()
 
-                val fontPt = text.fontSizeInPt.takeIf { it > 0.5f && it < 120f } ?: text.heightDir.coerceIn(4f, 72f)
+                val rawFontPt = maxOf(text.fontSizeInPt, abs(text.xScale))
+                val fontPt = rawFontPt.takeIf { it > 0.5f && it < 120f } ?: text.heightDir.coerceIn(4f, 72f)
                 val h = text.heightDir.takeIf { it > 0.5f } ?: fontPt
                 val w = text.widthDirAdj.coerceAtLeast(0.5f)
                 val baseline = text.yDirAdj
                 val topY = (baseline - h).coerceAtLeast(0f)
+                val validSpace = text.widthOfSpace.takeIf { it >= fontPt * 0.16f && it <= fontPt * 0.50f } ?: 0f
 
                 glyphs.add(
                     GlyphPosition(
@@ -201,7 +204,7 @@ class AndroidPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
                         isItalic = isItalic,
                         isMathFont = isMath,
                         rotationDeg = angleDeg,
-                        spaceWidth = text.widthOfSpace.takeIf { it > 0.5f && it < 40f } ?: 0f
+                        spaceWidth = validSpace
                     )
                 )
             }
@@ -356,21 +359,37 @@ class AndroidPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
     companion object {
         fun renderFullPageBitmap(pdfFile: File, pageIndex: Int, targetWidthPx: Int): Bitmap? {
             if (!pdfFile.isFile) return null
-            val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
-            return pfd.use { fd ->
-                PdfRenderer(fd).use { renderer ->
-                    if (pageIndex !in 0 until renderer.pageCount) return null
-                    renderer.openPage(pageIndex).use { page ->
-                        val clampedW = targetWidthPx.coerceIn(600, 2200)
-                        val scale = clampedW.toFloat() / page.width.coerceAtLeast(1)
-                        val h = (page.height * scale).roundToInt().coerceAtLeast(1)
-                        val bmp = Bitmap.createBitmap(clampedW, h, Bitmap.Config.ARGB_8888)
-                        Canvas(bmp).drawColor(Color.WHITE)
-                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        bmp
-                    }
-                }
+            PdfPageRenderSession(pdfFile).use { session ->
+                return session.renderPage(pageIndex, targetWidthPx)
             }
         }
+    }
+}
+
+/**
+ * Maintains a persistent PdfRenderer session for smooth page flipping in the original PDF mirror.
+ */
+class PdfPageRenderSession(pdfFile: File) : Closeable {
+    private val pfd: ParcelFileDescriptor = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+    private val renderer: PdfRenderer = PdfRenderer(pfd)
+
+    @Synchronized
+    fun renderPage(pageIndex: Int, targetWidthPx: Int): Bitmap? {
+        if (pageIndex !in 0 until renderer.pageCount) return null
+        renderer.openPage(pageIndex).use { page ->
+            val clampedW = targetWidthPx.coerceIn(600, 2200)
+            val scale = clampedW.toFloat() / page.width.coerceAtLeast(1)
+            val h = (page.height * scale).roundToInt().coerceAtLeast(1)
+            val bmp = Bitmap.createBitmap(clampedW, h, Bitmap.Config.ARGB_8888)
+            Canvas(bmp).drawColor(Color.WHITE)
+            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            return bmp
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        try { renderer.close() } catch (_: Exception) {}
+        try { pfd.close() } catch (_: Exception) {}
     }
 }

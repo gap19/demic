@@ -1,6 +1,7 @@
 package io.github.gap19.demic.core.pipeline
 
 import io.github.gap19.demic.core.model.GlyphPosition
+import io.github.gap19.demic.core.model.GlyphSpacing
 import io.github.gap19.demic.core.model.InlineSpan
 import io.github.gap19.demic.core.model.NormalizedRect
 import kotlin.math.abs
@@ -425,16 +426,8 @@ class ParagraphAndMathReconstructor {
         var prevGlyph: GlyphPosition? = null
 
         for (g in glyphs) {
-            if (prevGlyph != null) {
-                val gap = g.x - prevGlyph.xEnd
-                val spaceThresh = if (prevGlyph.spaceWidth > 0.5f) {
-                    maxOf(1.5f, prevGlyph.spaceWidth * 0.52f)
-                } else {
-                    maxOf(1.5f, minOf(prevGlyph.fontSizePt, g.fontSizePt) * 0.26f)
-                }
-                if (gap > spaceThresh && g.unicode != " " && prevGlyph.unicode != " ") {
-                    out.add(InlineSpan.Plain(" "))
-                }
+            if (prevGlyph != null && GlyphSpacing.shouldInsertSpace(prevGlyph, g)) {
+                out.add(InlineSpan.Plain(" "))
             }
 
             val ch = g.unicode

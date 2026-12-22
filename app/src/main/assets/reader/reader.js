@@ -4,6 +4,9 @@
     currentPage: 0,
     totalPages: 1,
     chapterWords: 0,
+    chapterReady: false,
+    prefTimer: null,
+    loadGeneration: 0,
     touchStartX: 0,
     touchStartY: 0,
     touchStartTime: 0,
@@ -22,12 +25,12 @@
     return window.DemicBridge || null;
   }
 
-  function computePagination() {
+  function computePagination(shouldReport) {
     if (state.mode !== 'paginated') {
       state.totalPages = 1;
       state.currentPage = 0;
       track.style.transform = 'none';
-      reportState();
+      if (shouldReport !== false) reportState();
       return;
     }
     const vw = window.innerWidth || 360;
@@ -38,7 +41,7 @@
     }
     if (state.currentPage < 0) state.currentPage = 0;
     applyTransform(false);
-    reportState();
+    if (shouldReport !== false) reportState();
   }
 
   function applyTransform(animated) {
@@ -83,6 +86,7 @@
   }
 
   function reportState() {
+    if (!state.chapterReady) return;
     const b = bridge();
     if (!b || !b.onViewportState) return;
 
@@ -432,9 +436,38 @@
     setTimeout(computePagination, 80);
   });
 
+  function applyPrefsImmediate(prefs) {
+    if (!prefs) return;
+    document.body.setAttribute('data-theme', prefs.theme || 'cream');
+    document.body.setAttribute('data-font', prefs.font || 'literata');
+    document.body.setAttribute('data-mode', prefs.mode || 'paginated');
+    document.body.setAttribute('data-harmonize', prefs.harmonizeFigures ? 'true' : 'false');
+    state.mode = prefs.mode || 'paginated';
+
+    const docStyle = document.documentElement.style;
+    docStyle.setProperty('--font-size', (prefs.fontSizeSp || 18) + 'px');
+    docStyle.setProperty('--line-height', String(prefs.lineHeight || 1.58));
+    docStyle.setProperty('--margin-x', (prefs.marginDp || 18) + 'px');
+    docStyle.setProperty('--text-align', prefs.justify ? 'justify' : 'left');
+    docStyle.setProperty('--hyphens', prefs.justify ? 'auto' : 'none');
+  }
+
   // Public API invoked from Kotlin
   window.DemicReader = {
-    loadChapter: function (htmlFragment, chapterWords, initialProgress, initialAnchor, highlightsJson) {
+    loadChapter: function (htmlFragment, chapterWords, initialProgress, initialAnchor, highlightsJson, prefsObj) {
+      if (state.prefTimer) {
+        clearTimeout(state.prefTimer);
+        state.prefTimer = null;
+      }
+      state.loadGeneration += 1;
+      const myGen = state.loadGeneration;
+      state.chapterReady = false;
+      state.currentPage = 0;
+
+      if (prefsObj) {
+        applyPrefsImmediate(prefsObj);
+      }
+
       clearSearch();
       state.chapterWords = chapterWords || 0;
       root.innerHTML = htmlFragment || '';
@@ -442,9 +475,15 @@
       // Recompute after images load or fonts settle
       const imgs = root.querySelectorAll('img');
       imgs.forEach(function (img) {
-        img.addEventListener('load', function () {
-          setTimeout(computePagination, 40);
-        });
+        if (!img.complete) {
+          img.addEventListener('load', function () {
+            if (state.loadGeneration !== myGen || !state.chapterReady) return;
+            const vis = findVisibleAnchor();
+            computePagination(false);
+            if (vis.anchorId) jumpToAnchor(vis.anchorId);
+            else reportState();
+          });
+        }
       });
 
       if (highlightsJson) {
@@ -454,7 +493,8 @@
       }
 
       const finalize = function () {
-        computePagination();
+        if (state.loadGeneration !== myGen) return;
+        computePagination(false);
         if (initialAnchor) {
           jumpToAnchor(initialAnchor);
         } else if (initialProgress > 0) {
@@ -462,6 +502,8 @@
         } else {
           goToPage(0, false);
         }
+        state.chapterReady = true;
+        reportState();
       };
 
       if (document.fonts && document.fonts.ready) {
@@ -473,23 +515,22 @@
 
     applyPreferences: function (prefs) {
       if (!prefs) return;
-      const prevVis = findVisibleAnchor();
-      document.body.setAttribute('data-theme', prefs.theme || 'cream');
-      document.body.setAttribute('data-font', prefs.font || 'literata');
-      document.body.setAttribute('data-mode', prefs.mode || 'paginated');
-      document.body.setAttribute('data-harmonize', prefs.harmonizeFigures ? 'true' : 'false');
-      state.mode = prefs.mode || 'paginated';
+      const wasReady = state.chapterReady;
+      const prevVis = wasReady ? findVisibleAnchor() : { anchorId: '', pdfPage: 0 };
+      applyPrefsImmediate(prefs);
+      if (!wasReady) return;
 
-      const docStyle = document.documentElement.style;
-      docStyle.setProperty('--font-size', (prefs.fontSizeSp || 18) + 'px');
-      docStyle.setProperty('--line-height', String(prefs.lineHeight || 1.58));
-      docStyle.setProperty('--margin-x', (prefs.marginDp || 18) + 'px');
-      docStyle.setProperty('--text-align', prefs.justify ? 'justify' : 'left');
-      docStyle.setProperty('--hyphens', prefs.justify ? 'auto' : 'none');
-
-      setTimeout(function () {
-        computePagination();
-        if (prevVis.anchorId) jumpToAnchor(prevVis.anchorId);
+      if (state.prefTimer) {
+        clearTimeout(state.prefTimer);
+      }
+      state.prefTimer = setTimeout(function () {
+        state.prefTimer = null;
+        if (!state.chapterReady) return;
+        computePagination(false);
+        if (prevVis.anchorId) {
+          jumpToAnchor(prevVis.anchorId);
+        }
+        reportState();
       }, 45);
     },
 

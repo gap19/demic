@@ -57,19 +57,24 @@ class LibraryRepository(private val context: Context) {
         val ext = if (isEpub) "epub" else "pdf"
         val localSource = File(docDir, "source.$ext")
 
-        appContext.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(localSource).use { output -> input.copyTo(output) }
-        } ?: error("Cannot open selected file")
+        try {
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(localSource).use { output -> input.copyTo(output) }
+            } ?: error("Cannot open selected file")
 
-        processLocalFile(
-            docId = docId,
-            localSource = localSource,
-            cacheDir = cacheDir,
-            docDir = docDir,
-            displayName = displayName,
-            isEpub = isEpub,
-            onProgress = onProgress
-        )
+            return@withContext processLocalFile(
+                docId = docId,
+                localSource = localSource,
+                cacheDir = cacheDir,
+                docDir = docDir,
+                displayName = displayName,
+                isEpub = isEpub,
+                onProgress = onProgress
+            )
+        } catch (t: Throwable) {
+            docDir.deleteRecursively()
+            throw t
+        }
     }
 
     suspend fun importBuiltInSample(
@@ -80,19 +85,24 @@ class LibraryRepository(private val context: Context) {
         val cacheDir = File(docDir, "cache").apply { mkdirs() }
         val localSource = File(docDir, "source.pdf")
 
-        appContext.assets.open("sample/demic_sample_paper.pdf").use { input ->
-            FileOutputStream(localSource).use { output -> input.copyTo(output) }
-        }
+        try {
+            appContext.assets.open("sample/demic_sample_paper.pdf").use { input ->
+                FileOutputStream(localSource).use { output -> input.copyTo(output) }
+            }
 
-        processLocalFile(
-            docId = docId,
-            localSource = localSource,
-            cacheDir = cacheDir,
-            docDir = docDir,
-            displayName = "demic_sample_paper.pdf",
-            isEpub = false,
-            onProgress = onProgress
-        )
+            return@withContext processLocalFile(
+                docId = docId,
+                localSource = localSource,
+                cacheDir = cacheDir,
+                docDir = docDir,
+                displayName = "demic_sample_paper.pdf",
+                isEpub = false,
+                onProgress = onProgress
+            )
+        } catch (t: Throwable) {
+            docDir.deleteRecursively()
+            throw t
+        }
     }
 
     private suspend fun processLocalFile(
@@ -216,14 +226,16 @@ class LibraryRepository(private val context: Context) {
 
     suspend fun exportNotesMarkdown(article: ArticleEntity): String = withContext(Dispatchers.IO) {
         val notes = dao.getAnnotations(article.id)
+        val authorsLabel = appContext.getString(io.github.gap19.demic.R.string.markdown_authors_label)
         buildString {
             append("# ").append(article.title).append("\n\n")
             if (article.authors.isNotBlank()) {
-                append("**Authors:** ").append(article.authors).append("\n\n")
+                append("**").append(authorsLabel).append(":** ").append(article.authors).append("\n\n")
             }
             for (item in notes) {
+                val pageTag = appContext.getString(io.github.gap19.demic.R.string.markdown_page_format, item.pdfPage + 1)
                 append("> ").append(item.selectedText.replace("\n", " ")).append("\n")
-                append("> (p. ").append(item.pdfPage + 1).append(")\n\n")
+                append("> (").append(pageTag).append(")\n\n")
                 if (item.noteText.isNotBlank()) {
                     append(item.noteText).append("\n\n")
                 }

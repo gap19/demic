@@ -1,12 +1,14 @@
 package io.github.gap19.demic.core.pipeline
 
+import io.github.gap19.demic.core.model.GlyphSpacing
 import io.github.gap19.demic.core.model.ProbedPage
 import kotlin.math.abs
 
 data class ExtractedMetadata(
     val title: String,
     val authors: String,
-    val language: String
+    val language: String,
+    val firstPagePreambleCutoffY: Float? = null
 )
 
 class TitleAndMetadataExtractor {
@@ -40,10 +42,17 @@ class TitleAndMetadataExtractor {
             else -> ""
         }
 
+        val preambleCutoffY = if (firstPage != null && visualTitle != null) {
+            computePreambleCutoffY(visualLines, visualTitle, firstPage.heightPt)
+        } else {
+            null
+        }
+
         return ExtractedMetadata(
             title = resolvedTitle,
             authors = resolvedAuthors,
-            language = language
+            language = language,
+            firstPagePreambleCutoffY = preambleCutoffY
         )
     }
 
@@ -176,6 +185,41 @@ class TitleAndMetadataExtractor {
         return if (joined.length in 8..320 && !isBlacklistedTitle(joined)) joined else null
     }
 
+    private fun computePreambleCutoffY(
+        lines: List<TopLine>,
+        visualTitle: String,
+        pageHeightPt: Float
+    ): Float? {
+        val stopIdx = lines.indexOfFirst { line ->
+            val low = line.text.lowercase().trim()
+            low == "abstract" ||
+                low.startsWith("abstract ") ||
+                low.startsWith("abstract.") ||
+                low == "resumo" ||
+                low.startsWith("resumo.") ||
+                low.startsWith("resumo:") ||
+                low.startsWith("1. introduction") ||
+                low.startsWith("1 introduction") ||
+                low.startsWith("1. introdução") ||
+                low.startsWith("1 introdução") ||
+                low.startsWith("i. introduction")
+        }
+        if (stopIdx != -1) {
+            val stopLine = lines[stopIdx]
+            if (stopLine.y < pageHeightPt * 0.65f) {
+                return (stopLine.y - 2.0f).coerceAtLeast(0f)
+            }
+        }
+        val titleEndIdx = lines.indexOfLast {
+            it.text.trim().length >= 6 && visualTitle.contains(it.text.trim(), ignoreCase = true)
+        }
+        return if (titleEndIdx != -1) {
+            (lines[titleEndIdx].yEnd + 1.5f).coerceAtLeast(0f)
+        } else {
+            null
+        }
+    }
+
     private fun extractVisualAuthors(lines: List<TopLine>, visualTitle: String?, bodyFont: Float): String? {
         if (lines.isEmpty() || visualTitle == null) return null
         val titleEndIdx = lines.indexOfLast { visualTitle.contains(it.text.trim(), ignoreCase = true) }
@@ -293,16 +337,8 @@ class TitleAndMetadataExtractor {
         val sb = StringBuilder()
         var prev: io.github.gap19.demic.core.model.GlyphPosition? = null
         for (g in glyphs) {
-            if (prev != null) {
-                val gap = g.x - prev.xEnd
-                val thresh = if (prev.spaceWidth > 0.5f) {
-                    maxOf(1.6f, prev.spaceWidth * 0.52f)
-                } else {
-                    maxOf(1.6f, prev.fontSizePt * 0.27f)
-                }
-                if (gap > thresh && !sb.endsWith(" ") && g.unicode != " ") {
-                    sb.append(' ')
-                }
+            if (prev != null && GlyphSpacing.shouldInsertSpace(prev, g)) {
+                sb.append(' ')
             }
             sb.append(g.unicode)
             prev = g

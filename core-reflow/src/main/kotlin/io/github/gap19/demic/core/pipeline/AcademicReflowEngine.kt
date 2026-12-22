@@ -76,7 +76,13 @@ class AcademicReflowEngine(
         var eqSeq = 0
         var refSeq = 0
 
-        for (page in cleanPages) {
+        for (rawPage in cleanPages) {
+            val cutoffY = if (rawPage.pageIndex == 0) metadata.firstPagePreambleCutoffY else null
+            val page = if (cutoffY != null) {
+                rawPage.copy(glyphs = rawPage.glyphs.filter { it.y >= cutoffY })
+            } else {
+                rawPage
+            }
             pageLinks[page.pageIndex] = page.links
             val layout = columnSegmenter.segmentPage(page)
             if (layout.isTwoColumnPage) twoColumnPages++

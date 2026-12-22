@@ -80,6 +80,8 @@
     <string name="panel_notes_empty">Select any passage while reading to highlight or record a study note.</string>
     <string name="panel_export_markdown">Export notes as Markdown</string>
     <string name="panel_page_tag">p. %1$d</string>
+    <string name="markdown_authors_label">Authors</string>
+    <string name="markdown_page_format">p. %1$d</string>
 
     <!-- Citation and Selection Sheets -->
     <string name="citation_sheet_title">Bibliographic reference</string>

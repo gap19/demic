@@ -12,6 +12,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -162,8 +163,24 @@ fun ReaderScreen(
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pageLoaded by remember { mutableStateOf(false) }
+    var initialChapterDispatched by remember(article.id) { mutableStateOf(false) }
+    var lastSavedSignature by remember(article.id) { mutableStateOf("") }
 
     val annotations by repository.observeAnnotations(article.id).collectAsState(initial = emptyList())
+
+    BackHandler(enabled = !showOriginalPdf && activeZoomAsset == null) {
+        when {
+            showSearchBar -> {
+                showSearchBar = false
+                searchQuery = ""
+                webViewRef?.evaluateJavascript("window.DemicReader && window.DemicReader.clearSearch();", null)
+            }
+            chromeVisible -> {
+                chromeVisible = false
+            }
+            else -> onBack()
+        }
+    }
 
     LaunchedEffect(article.id) {
         manifest = repository.loadManifest(article)
@@ -184,15 +201,15 @@ fun ReaderScreen(
         }
     }
 
-    // Push live preferences to WebView whenever changed
-    LaunchedEffect(preferences, pageLoaded) {
-        if (!pageLoaded) return@LaunchedEffect
+    // Push live preferences to WebView only after initial chapter load completes
+    LaunchedEffect(preferences, pageLoaded, initialChapterDispatched) {
+        if (!pageLoaded || !initialChapterDispatched) return@LaunchedEffect
         val wv = webViewRef ?: return@LaunchedEffect
         val prefsJson = buildPrefsJson(preferences)
         wv.evaluateJavascript("window.DemicReader && window.DemicReader.applyPreferences($prefsJson);", null)
     }
 
-    // Load chapter HTML whenever manifest, chapter index, or page load state updates
+    // Load chapter HTML atomically with initial preferences to prevent layout race conditions
     LaunchedEffect(manifest, currentChapterIndex, pageLoaded) {
         val m = manifest ?: return@LaunchedEffect
         if (!pageLoaded) return@LaunchedEffect
@@ -210,10 +227,10 @@ fun ReaderScreen(
         val escapedHl = JSONObject.quote(chHighlights)
 
         wv.evaluateJavascript(
-            "window.DemicReader && (window.DemicReader.applyPreferences($prefsJson), " +
-                "window.DemicReader.loadChapter($escapedHtml, ${chapter.wordCount}, $pendingProgress, $escapedAnchor, $escapedHl));",
+            "window.DemicReader && window.DemicReader.loadChapter($escapedHtml, ${chapter.wordCount}, $pendingProgress, $escapedAnchor, $escapedHl, $prefsJson);",
             null
         )
+        initialChapterDispatched = true
         pendingAnchor = ""
         pendingProgress = 0f
     }
@@ -280,14 +297,19 @@ fun ReaderScreen(
                     visiblePdfPage = pdfPage.coerceAtLeast(0)
                     remainingMinutes = remMin.coerceAtLeast(1)
                     val totalCh = manifest?.chapters?.size ?: 1
-                    repository.saveReadingPosition(
-                        articleId = article.id,
-                        chapterIndex = currentChapterIndex,
-                        progressRatio = ratio,
-                        anchorId = anchorId,
-                        pdfPage = pdfPage,
-                        totalChapters = totalCh
-                    )
+                    val pctBucket = (ratio.coerceIn(0f, 1f) * 100f).roundToInt()
+                    val sig = "$currentChapterIndex|$anchorId|$pdfPage|$pctBucket"
+                    if (sig != lastSavedSignature) {
+                        lastSavedSignature = sig
+                        repository.saveReadingPosition(
+                            articleId = article.id,
+                            chapterIndex = currentChapterIndex,
+                            progressRatio = ratio,
+                            anchorId = anchorId,
+                            pdfPage = pdfPage,
+                            totalChapters = totalCh
+                        )
+                    }
                 }
             }
 
@@ -378,44 +400,78 @@ fun ReaderScreen(
             .fillMaxSize()
             .background(paperBg)
     ) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = false
-                    settings.blockNetworkLoads = true
-                    settings.blockNetworkImage = true
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                    settings.builtInZoomControls = false
-                    settings.displayZoomControls = false
+        val totalChapters = manifest?.chapters?.size ?: 1
+        val overallPct = (((currentChapterIndex + visibleProgress) / totalChapters.coerceAtLeast(1)) * 100f)
+            .roundToInt()
+            .coerceIn(0, 100)
 
-                    addJavascriptInterface(jsBridge, "DemicBridge")
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldInterceptRequest(
-                            view: WebView,
-                            request: WebResourceRequest
-                        ): WebResourceResponse? {
-                            return assetLoader.shouldInterceptRequest(request.url)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            AndroidView(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = false
+                        settings.blockNetworkLoads = true
+                        settings.blockNetworkImage = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                        settings.builtInZoomControls = false
+                        settings.displayZoomControls = false
+
+                        addJavascriptInterface(jsBridge, "DemicBridge")
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView,
+                                request: WebResourceRequest
+                            ): WebResourceResponse? {
+                                return assetLoader.shouldInterceptRequest(request.url)
+                            }
+
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView,
+                                request: WebResourceRequest
+                            ): Boolean = true
+
+                            override fun onPageFinished(view: WebView, url: String) {
+                                pageLoaded = true
+                            }
                         }
-
-                        override fun shouldOverrideUrlLoading(
-                            view: WebView,
-                            request: WebResourceRequest
-                        ): Boolean = true
-
-                        override fun onPageFinished(view: WebView, url: String) {
-                            pageLoaded = true
-                        }
+                        loadUrl("https://appassets.androidplatform.net/assets/reader/reader.html")
+                        webViewRef = this
                     }
-                    loadUrl("https://appassets.androidplatform.net/assets/reader/reader.html")
-                    webViewRef = this
                 }
+            )
+
+            // Dedicated minimal Kindle-style footer that never overlaps body text
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.reader_footer_page_format, visiblePdfPage + 1, article.pageCount.coerceAtLeast(1)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = paperMuted.copy(alpha = 0.85f)
+                )
+                Text(
+                    text = "$overallPct%  |  ${stringResource(R.string.reader_footer_minutes_format, remainingMinutes)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = paperMuted.copy(alpha = 0.85f)
+                )
             }
-        )
+        }
 
         DisposableEffect(Unit) {
             onDispose {
@@ -429,33 +485,6 @@ fun ReaderScreen(
             warmthLevel = preferences.warmthLevel,
             paperGrainLevel = preferences.paperGrainLevel
         )
-
-        // Minimal Kindle-style footer always subtly present at bottom edge
-        val totalChapters = manifest?.chapters?.size ?: 1
-        val overallPct = (((currentChapterIndex + visibleProgress) / totalChapters.coerceAtLeast(1)) * 100f)
-            .roundToInt()
-            .coerceIn(0, 100)
-
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.reader_footer_page_format, visiblePdfPage + 1, article.pageCount.coerceAtLeast(1)),
-                style = MaterialTheme.typography.bodySmall,
-                color = paperMuted.copy(alpha = 0.85f)
-            )
-            Text(
-                text = "$overallPct%  |  ${stringResource(R.string.reader_footer_minutes_format, remainingMinutes)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = paperMuted.copy(alpha = 0.85f)
-            )
-        }
 
         // Minimal editorial top chrome shown on center tap
         AnimatedVisibility(
@@ -1431,6 +1460,10 @@ private fun ZoomableAssetOverlay(
         } else {
             ColorMatrix()
         }
+    }
+
+    BackHandler {
+        onDismiss()
     }
 
     Column(

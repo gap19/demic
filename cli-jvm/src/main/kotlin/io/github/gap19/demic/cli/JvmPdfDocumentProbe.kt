@@ -154,11 +154,13 @@ class JvmPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
                 val angleRad = atan2(matrix.shearY.toDouble(), matrix.scaleX.toDouble())
                 val angleDeg = Math.toDegrees(angleRad).toFloat()
 
-                val fontPt = text.fontSizeInPt.takeIf { it > 0.5f && it < 120f } ?: text.heightDir.coerceIn(4f, 72f)
+                val rawFontPt = maxOf(text.fontSizeInPt, abs(text.xScale))
+                val fontPt = rawFontPt.takeIf { it > 0.5f && it < 120f } ?: text.heightDir.coerceIn(4f, 72f)
                 val h = text.heightDir.takeIf { it > 0.5f } ?: fontPt
                 val w = text.widthDirAdj.coerceAtLeast(0.5f)
                 val baseline = text.yDirAdj
                 val topY = (baseline - h).coerceAtLeast(0f)
+                val validSpace = text.widthOfSpace.takeIf { it >= fontPt * 0.16f && it <= fontPt * 0.50f } ?: 0f
 
                 glyphs.add(
                     GlyphPosition(
@@ -174,7 +176,7 @@ class JvmPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
                         isItalic = isItalic,
                         isMathFont = isMath,
                         rotationDeg = angleDeg,
-                        spaceWidth = text.widthOfSpace.takeIf { it > 0.5f && it < 40f } ?: 0f
+                        spaceWidth = validSpace
                     )
                 )
             }

@@ -80,6 +80,8 @@
     <string name="panel_notes_empty">Selecione qualquer passagem durante a leitura para destacar ou registrar uma anotação de estudo.</string>
     <string name="panel_export_markdown">Exportar fichamento em Markdown</string>
     <string name="panel_page_tag">p. %1$d</string>
+    <string name="markdown_authors_label">Autoria</string>
+    <string name="markdown_page_format">p. %1$d</string>
 
     <!-- Painéis de Citação e Seleção -->
     <string name="citation_sheet_title">Referência bibliográfica</string>

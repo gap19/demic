@@ -2,7 +2,8 @@ package io.github.gap19.demic.cli
 
 import io.github.gap19.demic.core.epub.DemicPackageWriter
 import io.github.gap19.demic.core.epub.EpubImporter
-import io.github.gap19.demic.core.model.ReflowBlock
+import io.github.gap19.demic.core.model.GlyphPosition
+import io.github.gap19.demic.core.model.GlyphSpacing
 import io.github.gap19.demic.core.pipeline.AcademicReflowEngine
 import org.apache.pdfbox.pdmodel.PDDocument
 import org.apache.pdfbox.pdmodel.PDPage
@@ -133,6 +134,59 @@ class ReflowPipelineTest {
 
                 val html = File(cacheDir, "chapter_0.html").readText(Charsets.UTF_8)
                 assertTrue("Enclitic observa-se across line break must keep hyphen", html.contains("observa-se"))
+                assertFalse("First-page preamble must not duplicate author/affiliation block before Resumo", html.contains("Universidade Federal do Estado do Rio de Janeiro"))
+            }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun oversizedTexSpaceWidthStillDetectsWordBoundaries() {
+        val prev = GlyphPosition(
+            unicode = "r",
+            x = 100f,
+            y = 50f,
+            width = 5.0f,
+            height = 10f,
+            baselineY = 60f,
+            fontSizePt = 10f,
+            fontName = "SubsetTexFont",
+            isBold = true,
+            isItalic = false,
+            isMathFont = false,
+            spaceWidth = 9.8f
+        )
+        val nextWord = prev.copy(unicode = "F", x = 107.6f)
+        val sameWord = prev.copy(unicode = "a", x = 105.5f)
+        assertTrue("Expected word space for 2.6pt gap in 10pt font even with bogus 9.8pt spaceWidth", GlyphSpacing.shouldInsertSpace(prev, nextWord))
+        assertFalse("Expected no word space for tight kerning 0.5pt gap", GlyphSpacing.shouldInsertSpace(prev, sameWord))
+    }
+
+    @Test
+    fun twoColumnSampleDoesNotDuplicateTitleOrAuthorsBeforeAbstract() {
+        val tmpDir = Files.createTempDirectory("demic_test_preamble").toFile()
+        try {
+            val pdfFile = File(tmpDir, "sample.pdf")
+            SamplePaperGenerator.generate(pdfFile)
+            val cacheDir = File(tmpDir, "cache")
+            JvmPdfDocumentProbe(pdfFile).use { probe ->
+                AcademicReflowEngine().processToCacheDir(
+                    probe = probe,
+                    documentId = "preamble_test",
+                    fallbackFileName = pdfFile.name,
+                    outputDir = cacheDir
+                )
+                val html = File(cacheDir, "chapter_0.html").readText(Charsets.UTF_8)
+                val afterHeader = html.substringAfter("</header>")
+                assertFalse(
+                    "Title should appear only inside <header>, not duplicated before Abstract",
+                    afterHeader.contains("Adaptive Reflow Strategies for Academic Reading")
+                )
+                assertFalse(
+                    "Affiliation line should not be duplicated as body paragraph before Abstract",
+                    afterHeader.contains("Independent Offline Document Research Group")
+                )
             }
         } finally {
             tmpDir.deleteRecursively()

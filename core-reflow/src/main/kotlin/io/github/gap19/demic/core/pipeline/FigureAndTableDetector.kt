@@ -1,5 +1,6 @@
 package io.github.gap19.demic.core.pipeline
 
+import io.github.gap19.demic.core.model.GlyphSpacing
 import io.github.gap19.demic.core.model.GraphicKind
 import io.github.gap19.demic.core.model.GraphicRegion
 import io.github.gap19.demic.core.model.NormalizedRect
@@ -49,11 +50,13 @@ class FigureAndTableDetector {
 
             if (figMatch != null) {
                 val label = figMatch.groupValues[1].trim()
-                val pairedClusterIdx = findBestClusterForCaption(clusters, usedClusters, capRect)
-                if (pairedClusterIdx != null) {
-                    usedClusters.add(pairedClusterIdx)
-                    val clusterRect = clusters[pairedClusterIdx]
-                    val expandedCrop = clusterRect.expand(0.015f, 0.012f)
+                val matchedIndices = findMatchingClustersForCaption(clusters, usedClusters, capRect)
+                if (matchedIndices.isNotEmpty()) {
+                    usedClusters.addAll(matchedIndices)
+                    val combinedRect = matchedIndices
+                        .map { clusters[it] }
+                        .reduce { acc, rect -> acc.union(rect) }
+                    val expandedCrop = combinedRect.expand(0.015f, 0.012f)
                     val absorbed = findLinesInsideRect(lines, expandedCrop, page.widthPt, page.heightPt, captionIndices)
                     val consumed = captionIndices.toSet() + absorbed
                     consumedGlobal.addAll(consumed)
@@ -94,7 +97,7 @@ class FigureAndTableDetector {
         for (cIdx in clusters.indices) {
             if (cIdx in usedClusters) continue
             val rect = clusters[cIdx]
-            if (rect.width >= 0.28f && rect.height >= 0.11f && rect.height <= 0.72f) {
+            if (rect.width >= 0.36f && rect.height >= 0.15f && rect.height <= 0.72f) {
                 val absorbed = findLinesInsideRect(lines, rect.expand(0.01f, 0.01f), page.widthPt, page.heightPt, emptyList())
                 val anchorIdx = lines.indexOfFirst { it.y0 / page.heightPt >= rect.y0 }.let { if (it == -1) lines.size else it }
                 consumedGlobal.addAll(absorbed)
@@ -151,29 +154,55 @@ class FigureAndTableDetector {
         return rawRects.filter { it.width >= 0.14f && it.height >= 0.045f && !(it.width > 0.90f && it.height > 0.85f) }
     }
 
-    private fun findBestClusterForCaption(
+    private fun findMatchingClustersForCaption(
         clusters: List<NormalizedRect>,
         used: Set<Int>,
         capRect: NormalizedRect
-    ): Int? {
-        var bestIdx: Int? = null
+    ): List<Int> {
+        var primaryIdx: Int? = null
         var bestDist = Float.MAX_VALUE
         for (i in clusters.indices) {
             if (i in used) continue
             val c = clusters[i]
             val horizOverlap = minOf(c.x1, capRect.x1) - maxOf(c.x0, capRect.x0)
-            val sameSpan = horizOverlap > -0.06f
-            if (!sameSpan) continue
+            if (horizOverlap <= -0.06f) continue
             val distAbove = (capRect.y0 - c.y1).coerceAtLeast(0f)
             val distBelow = (c.y0 - capRect.y1).coerceAtLeast(0f)
             val overlapsVert = c.y0 <= capRect.y1 && c.y1 >= capRect.y0
             val vDist = if (overlapsVert) 0f else minOf(distAbove, distBelow)
-            if (vDist <= 0.14f && vDist < bestDist) {
+            if (vDist <= 0.16f && vDist < bestDist) {
                 bestDist = vDist
-                bestIdx = i
+                primaryIdx = i
             }
         }
-        return bestIdx
+        val anchor = primaryIdx ?: return emptyList()
+        val primaryRect = clusters[anchor]
+        val isAboveCaption = primaryRect.centerY <= capRect.centerY
+        val matches = mutableListOf(anchor)
+
+        for (i in clusters.indices) {
+            if (i == anchor || i in used) continue
+            val c = clusters[i]
+            val sameSide = if (isAboveCaption) c.y0 < capRect.y0 + 0.02f else c.y1 > capRect.y1 - 0.02f
+            if (!sameSide) continue
+            val vDistToCaption = if (isAboveCaption) {
+                (capRect.y0 - c.y1).coerceAtLeast(0f)
+            } else {
+                (c.y0 - capRect.y1).coerceAtLeast(0f)
+            }
+            val overlapsPrimaryVert = c.y0 <= primaryRect.y1 + 0.04f && c.y1 >= primaryRect.y0 - 0.04f
+            val horizontalBandWidth = maxOf(capRect.width, primaryRect.width)
+            val inColumnSpan = if (horizontalBandWidth > 0.52f || capRect.centerX in 0.38f..0.62f) {
+                true
+            } else {
+                val leftCol = capRect.centerX < 0.5f
+                if (leftCol) c.x1 <= 0.54f else c.x0 >= 0.46f
+            }
+            if (inColumnSpan && (vDistToCaption <= 0.18f || overlapsPrimaryVert)) {
+                matches.add(i)
+            }
+        }
+        return matches
     }
 
     private data class TableRegionResult(
@@ -346,11 +375,8 @@ class FigureAndTableDetector {
         val sb = StringBuilder()
         var prev: io.github.gap19.demic.core.model.GlyphPosition? = null
         for (g in glyphs) {
-            if (prev != null) {
-                val gap = g.x - prev.xEnd
-                if (gap > maxOf(1.2f, prev.fontSizePt * 0.20f) && !sb.endsWith(" ") && g.unicode != " ") {
-                    sb.append(' ')
-                }
+            if (prev != null && GlyphSpacing.shouldInsertSpace(prev, g)) {
+                sb.append(' ')
             }
             sb.append(g.unicode)
             prev = g
@@ -430,7 +456,7 @@ class FigureAndTableDetector {
     }
 
     companion object {
-        private val FIGURE_CAPTION_REGEX = Regex("^((?:Figure|Fig\\.|Figura|Gr[aá]fico|Quadro)\\s+\\d+[a-zA-Z]?)\\b")
-        private val TABLE_CAPTION_REGEX = Regex("^((?:Table|Tabela)\\s+\\d+[a-zA-Z]?)\\b")
+        private val FIGURE_CAPTION_REGEX = Regex("^((?:Figures?|Figs?\\.|Figuras?|Gr[aá]ficos?|Quadros?|Algorithms?|Algoritmos?)\\s*\\d+[a-zA-Z]?)\\b")
+        private val TABLE_CAPTION_REGEX = Regex("^((?:Table|Tabela)\\s*\\d+[a-zA-Z]?)\\b")
     }
 }

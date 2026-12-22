@@ -62,6 +62,20 @@ data class GlyphPosition(
     val yEnd: Float get() = y + height
 }
 
+object GlyphSpacing {
+    fun shouldInsertSpace(prev: GlyphPosition, cur: GlyphPosition): Boolean {
+        if (cur.unicode.startsWith(" ") || prev.unicode.endsWith(" ")) return false
+        val gap = cur.x - prev.xEnd
+        val refFont = minOf(prev.fontSizePt, cur.fontSizePt).coerceAtLeast(5f)
+        val threshold = if (prev.spaceWidth > 0.5f) {
+            maxOf(0.82f, minOf(prev.spaceWidth * 0.42f, refFont * 0.16f))
+        } else {
+            maxOf(0.82f, refFont * 0.135f)
+        }
+        return gap > threshold
+    }
+}
+
 enum class GraphicKind {
     BITMAP,
     VECTOR_CLUSTER,
