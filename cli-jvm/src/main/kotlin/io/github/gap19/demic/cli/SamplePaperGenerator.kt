@@ -18,7 +18,7 @@ object SamplePaperGenerator {
         outputFile.parentFile?.mkdirs()
         PDDocument().use { doc ->
             doc.documentInformation.title = "Adaptive Reflow Strategies for Academic Reading on Compact Screens"
-            doc.documentInformation.author = "Demic Open Source Contributors"
+            doc.documentInformation.author = "Demic Project"
 
             // Page 1: Full-width title/authors/abstract + two-column body + vector figure
             val p1 = PDPage(PDRectangle.A4)
@@ -31,7 +31,7 @@ object SamplePaperGenerator {
                 // Centered title
                 drawText(cs, PDType1Font.TIMES_BOLD, 16f, 64f, 770f, "Adaptive Reflow Strategies for Academic Reading")
                 drawText(cs, PDType1Font.TIMES_BOLD, 16f, 168f, 750f, "on Compact Mobile Screens")
-                drawText(cs, PDType1Font.TIMES_ROMAN, 10.5f, 182f, 728f, "Demic Open Source Contributors")
+                drawText(cs, PDType1Font.TIMES_ROMAN, 10.5f, 224f, 728f, "Demic Project")
                 drawText(cs, PDType1Font.TIMES_ITALIC, 9f, 174f, 714f, "Independent Offline Document Research Group")
 
                 // Abstract spanning width

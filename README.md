@@ -80,6 +80,8 @@ O Demic é um leitor acadêmico de código aberto para Android, integralmente of
 
 Este software é compartilhado publicamente e de forma gratuita sob a Licença MIT, estritamente no estado em que se encontra ("as is"), exclusivamente com a intenção de ser útil a terceiros, sem garantias ou declarações de qualquer natureza, expressas ou implícitas, incluindo adequação a fins específicos, precisão editorial ou ausência de infrações. O autor fica integralmente isento de toda e qualquer responsabilidade civil, acadêmica, técnica ou jurídica por danos diretos, indiretos ou incidentais, perdas de dados, imprecisões de extração ou refluxo tipográfico, omissões de símbolos matemáticos ou citações bibliográficas. O Demic opera exclusivamente de modo offline, não declara permissões de rede e não fornece, hospeda nem transmite arquivos. Cabe exclusivamente a cada pessoa usuária a responsabilidade legal e ética pela obtenção, posse, conformidade autoral e uso legítimo dos documentos abertos localmente em seu dispositivo.
 
+Este repositório público destina-se exclusivamente ao desenvolvimento pessoal e ao compartilhamento livre no estado em que se encontra, não sendo aceitas contribuições externas nem solicitações de alteração.
+
 ## License
 
-Copyright (c) 2026 Gabriel Aleixo. Released under the [MIT License](LICENSE). Third-party open-source component notices are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Released under the [MIT License](LICENSE). Third-party open-source component notices are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This public repository is maintained exclusively for personal development and public sharing as is; external contributions and pull requests are not accepted.
