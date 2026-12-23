@@ -88,14 +88,30 @@ class CitationAndReferenceLinker {
             assetLookup.putIfAbsent("tbl:$num", tbl.id)
         }
 
-        // 4. Link paragraphs over their concatenated text, across style boundaries
+        // 4. Link paragraphs, blockquotes, and footnotes over their concatenated text, across style boundaries
         var linkedCount = 0
         val linkedBlocks = rawBlocks.map { block ->
-            if (block !is ReflowBlock.Paragraph) return@map block
-            val hints = hintsByPage[block.sourcePage].orEmpty() + hintsByPage[block.sourcePage + 1].orEmpty()
-            val (spans, count) = linkParagraph(block.spans, byNumber, byAuthorYear, assetLookup, hints)
-            linkedCount += count
-            block.copy(spans = spans)
+            when (block) {
+                is ReflowBlock.Paragraph -> {
+                    val hints = hintsByPage[block.sourcePage].orEmpty() + hintsByPage[block.sourcePage + 1].orEmpty()
+                    val (spans, count) = linkParagraph(block.spans, byNumber, byAuthorYear, assetLookup, hints)
+                    linkedCount += count
+                    block.copy(spans = spans)
+                }
+                is ReflowBlock.BlockQuote -> {
+                    val hints = hintsByPage[block.sourcePage].orEmpty() + hintsByPage[block.sourcePage + 1].orEmpty()
+                    val (spans, count) = linkParagraph(block.spans, byNumber, byAuthorYear, assetLookup, hints)
+                    linkedCount += count
+                    block.copy(spans = spans)
+                }
+                is ReflowBlock.Footnote -> {
+                    val hints = hintsByPage[block.sourcePage].orEmpty()
+                    val (spans, count) = linkParagraph(block.spans, byNumber, byAuthorYear, assetLookup, hints)
+                    linkedCount += count
+                    block.copy(spans = spans)
+                }
+                else -> block
+            }
         }
 
         return CitationLinkingResult(linkedBlocks, refEntries, linkedCount)

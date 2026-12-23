@@ -51,6 +51,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
@@ -115,9 +116,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.toArgb
 import androidx.webkit.WebViewAssetLoader
 import io.github.gap19.demic.R
+import io.github.gap19.demic.core.dictionary.DictionaryLanguage
+import io.github.gap19.demic.core.dictionary.DictionaryLookupResult
 import io.github.gap19.demic.ui.theme.blendedPaperSurfaceArgb
 import io.github.gap19.demic.core.model.DemicManifest
 import io.github.gap19.demic.core.model.ReferenceEntry
+import io.github.gap19.demic.core.model.ReflowProfile
 import io.github.gap19.demic.data.AnnotationEntity
 import io.github.gap19.demic.data.ArticleEntity
 import io.github.gap19.demic.data.LibraryRepository
@@ -125,7 +129,9 @@ import io.github.gap19.demic.data.PaperTheme
 import io.github.gap19.demic.data.ReaderFontFamily
 import io.github.gap19.demic.data.ReaderPreferences
 import io.github.gap19.demic.data.ReadingFlowMode
+import io.github.gap19.demic.dictionary.AndroidDictionaryRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
@@ -197,6 +203,13 @@ fun ReaderScreen(
     var activeSelection by remember { mutableStateOf<PassageSelectionRequest?>(null) }
     var activeZoomAsset by remember { mutableStateOf<ZoomAssetRequest?>(null) }
 
+    val dictionaryRepo = remember(context) { AndroidDictionaryRepository.getInstance(context) }
+    var peekLookupJob by remember { mutableStateOf<Job?>(null) }
+    var activeDictionaryPeek by remember { mutableStateOf<Pair<PassageSelectionRequest, DictionaryLookupResult>?>(null) }
+    var lastDictionaryPeek by remember { mutableStateOf<Pair<PassageSelectionRequest, DictionaryLookupResult>?>(null) }
+    var peekLanguage by remember { mutableStateOf(DictionaryLanguage.PORTUGUESE) }
+    var activeDictionaryModal by remember { mutableStateOf<Pair<String, PassageSelectionRequest?>?>(null) }
+
     var visiblePdfPage by remember(article.id) { mutableIntStateOf(article.currentPdfPage) }
     var visibleProgress by remember(article.id) { mutableFloatStateOf(0f) }
     var remainingMinutes by remember { mutableIntStateOf(1) }
@@ -252,12 +265,45 @@ fun ReaderScreen(
 
     BackHandler(enabled = !showOriginalPdf && activeZoomAsset == null) {
         when {
+            activeDictionaryPeek != null -> {
+                activeDictionaryPeek = null
+                runJs("window.DemicReader && window.DemicReader.clearSelection();")
+            }
             showSearchBar -> {
                 showSearchBar = false
                 searchQuery = ""
             }
             chromeVisible -> chromeVisible = false
             else -> onBack()
+        }
+    }
+
+    fun triggerReprocess(targetProfile: ReflowProfile) {
+        if (reprocessing) return
+        reprocessing = true
+        showAppearanceSheet = false
+        peekLookupJob?.cancel()
+        activeDictionaryPeek = null
+        val savedPdfPage = visiblePdfPage
+        scope.launch {
+            try {
+                manifestState = ManifestState.Loading
+                val refreshed = repository.reprocessArticle(article, targetProfile) { _, _ -> }
+                searchIndex = null
+                initialChapterDispatched = false
+                val refreshedManifest = repository.loadManifest(refreshed)
+                val targetAnchor = refreshedManifest.paragraphAnchors.firstOrNull { it.sourcePage >= savedPdfPage }
+                if (targetAnchor != null) {
+                    navigateToChapter(targetAnchor.chapterIndex, targetAnchor.anchorId, 0)
+                } else {
+                    navigateToChapter(refreshed.currentChapterIndex, refreshed.currentAnchorId, refreshed.currentCharOffset)
+                }
+                manifestReloadKey++
+            } catch (_: Exception) {
+                manifestState = ManifestState.Failed
+            } finally {
+                reprocessing = false
+            }
         }
     }
 
@@ -449,12 +495,46 @@ fun ReaderScreen(
             @JavascriptInterface
             fun onSelectionAction(kind: String, anchorId: String, pdfPage: Int, text: String, start: Int, end: Int) {
                 scope.launch {
-                    if (kind == "original" && isPdf) {
-                        originalPdfTargetPage = pdfPage
-                        showOriginalPdf = true
-                    } else if (kind == "highlight") {
-                        activeSelection = PassageSelectionRequest(anchorId, pdfPage, text, start, end)
+                    val req = PassageSelectionRequest(anchorId, pdfPage, text, start, end)
+                    peekLookupJob?.cancel()
+                    activeDictionaryPeek = null
+                    when {
+                        kind == "define" -> {
+                            activeDictionaryModal = text to req
+                        }
+                        kind == "original" && isPdf -> {
+                            originalPdfTargetPage = pdfPage
+                            showOriginalPdf = true
+                        }
+                        kind == "highlight" -> {
+                            activeSelection = req
+                        }
                     }
+                }
+            }
+
+            @JavascriptInterface
+            fun onWordSelectedForDictionary(anchorId: String, pdfPage: Int, text: String, start: Int, end: Int) {
+                scope.launch {
+                    if (!latestPreferences.instantDictionaryOnSelect) return@launch
+                    peekLookupJob?.cancel()
+                    val docLang = latestManifest?.language ?: article.language
+                    peekLookupJob = scope.launch {
+                        val result = dictionaryRepo.lookup(text, docLang)
+                        peekLanguage = result.primaryLanguage
+                        chromeVisible = false
+                        val pair = PassageSelectionRequest(anchorId, pdfPage, text, start, end) to result
+                        lastDictionaryPeek = pair
+                        activeDictionaryPeek = pair
+                    }
+                }
+            }
+
+            @JavascriptInterface
+            fun onWordSelectionCleared() {
+                scope.launch {
+                    peekLookupJob?.cancel()
+                    activeDictionaryPeek = null
                 }
             }
 
@@ -481,6 +561,7 @@ fun ReaderScreen(
         }
     }
 
+    val defineLabel = stringResource(R.string.action_define)
     val highlightLabel = stringResource(R.string.action_highlight)
     val originalLabel = stringResource(R.string.reader_original_pdf)
     val totalChapters = manifest?.chapters?.size ?: 1
@@ -521,7 +602,7 @@ fun ReaderScreen(
                             settings.cacheMode = WebSettings.LOAD_NO_CACHE
                             settings.builtInZoomControls = false
                             settings.displayZoomControls = false
-                            selectionLabels = highlightLabel to (if (isPdf) originalLabel else null)
+                            selectionLabels = Triple(defineLabel, highlightLabel, if (isPdf) originalLabel else null)
                             addJavascriptInterface(jsBridge, "DemicBridge")
                             webViewClient = object : WebViewClient() {
                                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
@@ -540,7 +621,7 @@ fun ReaderScreen(
                         }
                     },
                     update = { view ->
-                        view.selectionLabels = highlightLabel to (if (isPdf) originalLabel else null)
+                        view.selectionLabels = Triple(defineLabel, highlightLabel, if (isPdf) originalLabel else null)
                     }
                 )
 
@@ -589,24 +670,8 @@ fun ReaderScreen(
                     reprocessing = reprocessing,
                     onBack = onBack,
                     onReprocess = {
-                        reprocessing = true
-                        scope.launch {
-                            try {
-                                val refreshed = repository.reprocessArticle(article) { _, _ -> }
-                                searchIndex = null
-                                initialChapterDispatched = false
-                                navigateToChapter(
-                                    index = refreshed.currentChapterIndex,
-                                    anchor = refreshed.currentAnchorId,
-                                    charOffset = refreshed.currentCharOffset
-                                )
-                                manifestReloadKey++
-                            } catch (_: Exception) {
-                                manifestState = ManifestState.Failed
-                            } finally {
-                                reprocessing = false
-                            }
-                        }
+                        val activeProf = ReflowProfile.fromKey(manifest?.documentProfile ?: article.documentProfile)
+                        triggerReprocess(activeProf)
                     }
                 )
                 is ManifestState.Ready -> Unit
@@ -688,32 +753,58 @@ fun ReaderScreen(
                                 .padding(horizontal = 6.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(onClick = onBack) {
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier.size(width = 40.dp, height = 48.dp)
+                            ) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = paperFg)
                             }
                             Text(
-                                text = article.title,
+                                text = manifest?.title?.takeIf { it.isNotBlank() } ?: article.title,
                                 style = MaterialTheme.typography.titleSmall,
                                 color = paperFg,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            IconButton(onClick = { showSearchBar = true }) {
+                            IconButton(
+                                onClick = { showSearchBar = true },
+                                modifier = Modifier.size(width = 40.dp, height = 48.dp)
+                            ) {
                                 Icon(Icons.Default.Search, contentDescription = stringResource(R.string.action_search), tint = paperFg)
                             }
+                            IconButton(
+                                onClick = {
+                                    peekLookupJob?.cancel()
+                                    activeDictionaryPeek = null
+                                    activeDictionaryModal = "" to null
+                                },
+                                modifier = Modifier.size(width = 40.dp, height = 48.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = stringResource(R.string.action_define), tint = paperFg)
+                            }
                             if (isPdf) {
-                                IconButton(onClick = {
-                                    originalPdfTargetPage = visiblePdfPage
-                                    showOriginalPdf = true
-                                }) {
+                                IconButton(
+                                    onClick = {
+                                        originalPdfTargetPage = visiblePdfPage
+                                        showOriginalPdf = true
+                                    },
+                                    modifier = Modifier.size(width = 40.dp, height = 48.dp)
+                                ) {
                                     Icon(Icons.Default.Description, contentDescription = stringResource(R.string.reader_original_pdf), tint = paperFg)
                                 }
                             }
-                            IconButton(onClick = { showNavigationSheet = true }, enabled = manifest != null) {
+                            IconButton(
+                                onClick = { showNavigationSheet = true },
+                                enabled = manifest != null,
+                                modifier = Modifier.size(width = 40.dp, height = 48.dp)
+                            ) {
                                 Icon(Icons.AutoMirrored.Filled.List, contentDescription = stringResource(R.string.reader_contents), tint = paperFg)
                             }
-                            IconButton(onClick = { showAppearanceSheet = true }) {
+                            IconButton(
+                                onClick = { showAppearanceSheet = true },
+                                modifier = Modifier.size(width = 40.dp, height = 48.dp)
+                            ) {
                                 Icon(Icons.Default.FormatSize, contentDescription = stringResource(R.string.reader_typography), tint = paperFg)
                             }
                         }
@@ -772,6 +863,54 @@ fun ReaderScreen(
                     }
                 }
             }
+            val peekState = activeDictionaryPeek
+            val showPeek = peekState != null &&
+                activeDictionaryModal == null &&
+                activeSelection == null &&
+                !showAppearanceSheet &&
+                !showNavigationSheet &&
+                activeCitations.isEmpty() &&
+                !showOriginalPdf &&
+                activeZoomAsset == null
+
+            AnimatedVisibility(
+                visible = showPeek,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                val renderedPeek = peekState ?: lastDictionaryPeek ?: return@AnimatedVisibility
+                val (selReq, dictRes) = renderedPeek
+                val peekSurface = remember(preferences.paperTheme, preferences.warmthLevel) {
+                    Color(blendedPaperSurfaceArgb(preferences.paperTheme, preferences.warmthLevel))
+                }
+                KindleDictionaryPeekCard(
+                    result = dictRes,
+                    selectedLanguage = peekLanguage,
+                    surfaceColor = peekSurface,
+                    fgColor = paperFg,
+                    mutedColor = paperMuted,
+                    accentColor = paperAccent,
+                    onSelectLanguage = { chosen -> peekLanguage = chosen },
+                    onExpand = {
+                        peekLookupJob?.cancel()
+                        activeDictionaryPeek = null
+                        runJs("window.DemicReader && window.DemicReader.clearSelection();")
+                        activeDictionaryModal = dictRes.rawSelection to selReq
+                    },
+                    onHighlight = {
+                        peekLookupJob?.cancel()
+                        activeDictionaryPeek = null
+                        runJs("window.DemicReader && window.DemicReader.clearSelection();")
+                        activeSelection = selReq
+                    },
+                    onDismiss = {
+                        peekLookupJob?.cancel()
+                        activeDictionaryPeek = null
+                        runJs("window.DemicReader && window.DemicReader.clearSelection();")
+                    }
+                )
+            }
         }
 
         // The original PDF mirror is an overlay, so the reader WebView keeps its state underneath
@@ -812,9 +951,17 @@ fun ReaderScreen(
     }
 
     if (showAppearanceSheet) {
+        val currentDocProfile = manifest?.documentProfile ?: article.documentProfile
         ModalBottomSheet(onDismissRequest = { showAppearanceSheet = false }, containerColor = sheetContainerColor) {
             SyncDialogNavigationBar(isDark = preferences.paperTheme.isDark, surfaceColor = sheetContainerColor)
-            AppearanceBottomSheetContent(preferences = preferences, onUpdate = onUpdatePreferences)
+            AppearanceBottomSheetContent(
+                preferences = preferences,
+                isPdf = isPdf,
+                activeDocumentProfile = currentDocProfile,
+                reprocessing = reprocessing,
+                onReprocessWithProfile = { targetProfile -> triggerReprocess(targetProfile) },
+                onUpdate = onUpdatePreferences
+            )
         }
     }
 
@@ -919,10 +1066,45 @@ fun ReaderScreen(
                     cm.setPrimaryClip(ClipData.newPlainText("Demic", sel.text))
                     activeSelection = null
                 },
+                onLookupDictionary = {
+                    activeSelection = null
+                    activeDictionaryModal = sel.text to sel
+                },
                 onOpenOriginalPdf = {
                     originalPdfTargetPage = sel.pdfPage
                     activeSelection = null
                     showOriginalPdf = true
+                }
+            )
+        }
+    }
+
+    activeDictionaryModal?.let { (initialWord, passageReq) ->
+        ModalBottomSheet(onDismissRequest = { activeDictionaryModal = null }, containerColor = sheetContainerColor) {
+            SyncDialogNavigationBar(isDark = preferences.paperTheme.isDark, surfaceColor = sheetContainerColor)
+            DictionaryModalSheetContent(
+                initialQuery = initialWord,
+                documentLanguage = manifest?.language ?: article.language,
+                dictionaryRepository = dictionaryRepo,
+                hasPassageActions = passageReq != null,
+                canOpenOriginalPdf = isPdf && passageReq != null,
+                onHighlightPassage = {
+                    val req = passageReq
+                    activeDictionaryModal = null
+                    if (req != null) activeSelection = req
+                },
+                onCopyWord = { word ->
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("Demic", word))
+                    activeDictionaryModal = null
+                },
+                onOpenOriginalPdf = {
+                    val req = passageReq
+                    activeDictionaryModal = null
+                    if (req != null && isPdf) {
+                        originalPdfTargetPage = req.pdfPage
+                        showOriginalPdf = true
+                    }
                 }
             )
         }
@@ -952,11 +1134,11 @@ private fun countOccurrences(text: String, query: String): Int {
 }
 
 /**
- * WebView that adds "Highlight" and "Original PDF" actions to the native text selection
- * toolbar, replacing the previous custom long-press menu that competed with it.
+ * WebView that adds "Dictionary", "Highlight", and "Original PDF" actions to the native
+ * text selection toolbar without interfering with standard Android selection handles.
  */
 private class ReaderWebView(context: Context) : WebView(context) {
-    var selectionLabels: Pair<String, String?> = "" to null
+    var selectionLabels: Triple<String, String, String?> = Triple("", "", null)
 
     override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? =
         super.startActionMode(callback?.let { wrap(it) }, type)
@@ -967,14 +1149,19 @@ private class ReaderWebView(context: Context) : WebView(context) {
     private fun wrap(delegate: ActionMode.Callback): ActionMode.Callback = object : ActionMode.Callback2() {
         override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
             val created = delegate.onCreateActionMode(mode, menu)
-            if (selectionLabels.first.isNotEmpty()) menu.add(Menu.NONE, ID_HIGHLIGHT, 0, selectionLabels.first)
-            selectionLabels.second?.let { menu.add(Menu.NONE, ID_ORIGINAL, 1, it) }
+            if (selectionLabels.first.isNotEmpty()) menu.add(Menu.NONE, ID_DEFINE, 0, selectionLabels.first)
+            if (selectionLabels.second.isNotEmpty()) menu.add(Menu.NONE, ID_HIGHLIGHT, 1, selectionLabels.second)
+            selectionLabels.third?.let { menu.add(Menu.NONE, ID_ORIGINAL, 2, it) }
             return created
         }
 
         override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = delegate.onPrepareActionMode(mode, menu)
 
         override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean = when (item.itemId) {
+            ID_DEFINE -> {
+                evaluateJavascript("window.DemicReader && window.DemicReader.captureSelection('define');") { mode.finish() }
+                true
+            }
             ID_HIGHLIGHT -> {
                 evaluateJavascript("window.DemicReader && window.DemicReader.captureSelection('highlight');") { mode.finish() }
                 true
@@ -994,6 +1181,7 @@ private class ReaderWebView(context: Context) : WebView(context) {
     }
 
     companion object {
+        private const val ID_DEFINE = Menu.FIRST + 4099
         private const val ID_HIGHLIGHT = Menu.FIRST + 4100
         private const val ID_ORIGINAL = Menu.FIRST + 4101
     }
@@ -1031,6 +1219,10 @@ private fun ReaderErrorPanel(
 @Composable
 private fun AppearanceBottomSheetContent(
     preferences: ReaderPreferences,
+    isPdf: Boolean,
+    activeDocumentProfile: String,
+    reprocessing: Boolean,
+    onReprocessWithProfile: (ReflowProfile) -> Unit,
     onUpdate: ((ReaderPreferences) -> ReaderPreferences) -> Unit
 ) {
     Column(
@@ -1217,6 +1409,56 @@ private fun AppearanceBottomSheetContent(
         Spacer(modifier = Modifier.height(10.dp))
         ToggleOptionRow(stringResource(R.string.appearance_justify), preferences.justifyWithHyphens) { c -> onUpdate { it.copy(justifyWithHyphens = c) } }
         ToggleOptionRow(stringResource(R.string.appearance_harmonize_figures), preferences.harmonizeFigures) { c -> onUpdate { it.copy(harmonizeFigures = c) } }
+        ToggleOptionRow(stringResource(R.string.appearance_instant_dictionary), preferences.instantDictionaryOnSelect) { c -> onUpdate { it.copy(instantDictionaryOnSelect = c) } }
+
+        if (isPdf) {
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = stringResource(R.string.appearance_conversion_profile),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.appearance_conversion_profile_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            val isDiss = activeDocumentProfile.equals("dissertation", ignoreCase = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = { if (isDiss) onReprocessWithProfile(ReflowProfile.ARTICLE) },
+                    enabled = !reprocessing,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(4.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.profile_article_short),
+                        fontWeight = if (!isDiss) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (!isDiss) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = { if (!isDiss) onReprocessWithProfile(ReflowProfile.DISSERTATION) },
+                    enabled = !reprocessing,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(4.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.profile_dissertation_short),
+                        fontWeight = if (isDiss) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isDiss) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(12.dp))
     }
 }
@@ -1404,6 +1646,7 @@ private fun PassageActionSheetContent(
     canOpenOriginalPdf: Boolean,
     onSaveHighlight: (colorKey: String, note: String) -> Unit,
     onCopy: () -> Unit,
+    onLookupDictionary: () -> Unit,
     onOpenOriginalPdf: () -> Unit
 ) {
     var chosenColor by remember { mutableStateOf("OCHRE") }
@@ -1471,8 +1714,11 @@ private fun PassageActionSheetContent(
                 Text(stringResource(R.string.action_copy), color = MaterialTheme.colorScheme.onSurface)
             }
         }
+        Spacer(modifier = Modifier.height(6.dp))
+        TextButton(onClick = onLookupDictionary, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.selection_lookup_dictionary), color = MaterialTheme.colorScheme.secondary)
+        }
         if (canOpenOriginalPdf) {
-            Spacer(modifier = Modifier.height(6.dp))
             TextButton(onClick = onOpenOriginalPdf, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.selection_open_original), color = MaterialTheme.colorScheme.secondary)
             }
@@ -1601,6 +1847,7 @@ private fun buildPrefsJson(p: ReaderPreferences): String = JSONObject().apply {
     put("marginDp", p.horizontalMarginDp)
     put("justify", p.justifyWithHyphens)
     put("harmonizeFigures", p.harmonizeFigures)
+    put("instantDictionary", p.instantDictionaryOnSelect)
 }.toString()
 
 private fun buildHighlightsJson(list: List<AnnotationEntity>): String {

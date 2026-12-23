@@ -14,6 +14,7 @@ import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.font.PDSimpleFont
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImage
 import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo
 import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionURI
@@ -32,6 +33,7 @@ import io.github.gap19.demic.core.model.NormalizedRect
 import io.github.gap19.demic.core.model.PdfInternalLink
 import io.github.gap19.demic.core.model.PdfOutlineItem
 import io.github.gap19.demic.core.model.ProbedPage
+import io.github.gap19.demic.core.pipeline.DiacriticAndGlyphNormalizer
 import io.github.gap19.demic.core.pipeline.PdfDocumentProbe
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
@@ -58,10 +60,10 @@ class AndroidPdfDocumentProbe(pdfFile: File) : PdfDocumentProbe {
         get() = document.numberOfPages
 
     override val rawMetadataTitle: String?
-        get() = document.documentInformation?.title
+        get() = DiacriticAndGlyphNormalizer.repairMetadataMojibake(document.documentInformation?.title)
 
     override val rawMetadataAuthor: String?
-        get() = document.documentInformation?.author
+        get() = DiacriticAndGlyphNormalizer.repairMetadataMojibake(document.documentInformation?.author)
 
     override val outlines: List<PdfOutlineItem> by lazy { extractOutlines() }
 
@@ -173,9 +175,8 @@ class AndroidPdfDocumentProbe(pdfFile: File) : PdfDocumentProbe {
             }
 
             override fun processTextPosition(text: TextPosition) {
-                val unicode = text.unicode ?: return
-                if (unicode.isEmpty()) return
-                val fontName = text.font?.name ?: ""
+                val font = text.font
+                val fontName = font?.name ?: ""
                 val lowerFont = fontName.lowercase()
                 val isBold = lowerFont.contains("bold") || lowerFont.contains("bx") || lowerFont.contains("demi") ||
                     lowerFont.contains("black") || lowerFont.contains("heavy") || lowerFont.contains("medi")
@@ -184,6 +185,25 @@ class AndroidPdfDocumentProbe(pdfFile: File) : PdfDocumentProbe {
                 val isMath = lowerFont.contains("cmmi") || lowerFont.contains("cmsy") || lowerFont.contains("cmex") ||
                     lowerFont.contains("msbm") || lowerFont.contains("msam") || lowerFont.contains("math") ||
                     lowerFont.contains("symbol") || lowerFont.contains("stix")
+
+                val rawCode = text.characterCodes?.firstOrNull() ?: -1
+                val rawUnicode = text.unicode
+                val glyphName = if (rawCode >= 0 && (rawUnicode.isNullOrEmpty() || rawUnicode.contains('\uFFFD'))) {
+                    try {
+                        (font as? PDSimpleFont)?.encoding?.getName(rawCode)
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else {
+                    null
+                }
+                val unicode = DiacriticAndGlyphNormalizer.decodeGlyphText(
+                    rawUnicode = rawUnicode,
+                    glyphName = glyphName,
+                    rawCode = rawCode,
+                    isMathFont = isMath
+                )
+                if (unicode.isEmpty()) return
 
                 val matrix = text.textMatrix
                 val angleDeg = Math.toDegrees(atan2(matrix.shearY.toDouble(), matrix.scaleX.toDouble())).toFloat()
@@ -357,7 +377,8 @@ class AndroidPdfDocumentProbe(pdfFile: File) : PdfDocumentProbe {
             while (cur != null && guard++ < 2000) {
                 val destPage = try { cur.findDestinationPage(document) } catch (_: Exception) { null }
                 val idx = if (destPage != null) document.pages.indexOf(destPage) else -1
-                if (idx >= 0 && !cur.title.isNullOrBlank()) result.add(PdfOutlineItem(cur.title.trim(), idx, level))
+                val cleanTitle = DiacriticAndGlyphNormalizer.repairMetadataMojibake(cur.title)?.trim()
+                if (idx >= 0 && !cleanTitle.isNullOrBlank()) result.add(PdfOutlineItem(cleanTitle, idx, level))
                 if (level < 4) walk(cur.firstChild, level + 1)
                 cur = cur.nextSibling
             }

@@ -3,6 +3,7 @@ package io.github.gap19.demic.data
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import io.github.gap19.demic.core.model.ReflowProfile
 import io.github.gap19.demic.locale.LanguagePreference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -67,7 +68,9 @@ data class ReaderPreferences(
     val flowMode: ReadingFlowMode = ReadingFlowMode.PAGINATED,
     val harmonizeFigures: Boolean = true,
     val volumeKeysTurnPage: Boolean = true,
-    val keepScreenOn: Boolean = true
+    val keepScreenOn: Boolean = true,
+    val defaultImportProfile: ReflowProfile = ReflowProfile.AUTO,
+    val instantDictionaryOnSelect: Boolean = true
 )
 
 /**
@@ -123,7 +126,9 @@ class ReaderPreferencesRepository private constructor(context: Context) {
         flowMode = ReadingFlowMode.fromKey(prefs.getString("flow_mode", null)),
         harmonizeFigures = prefs.getBoolean("harmonize_figures", true),
         volumeKeysTurnPage = prefs.getBoolean("volume_keys", true),
-        keepScreenOn = prefs.getBoolean("keep_screen_on", true)
+        keepScreenOn = prefs.getBoolean("keep_screen_on", true),
+        defaultImportProfile = ReflowProfile.fromKey(prefs.getString("default_import_profile", null)),
+        instantDictionaryOnSelect = prefs.getBoolean("instant_dictionary", true)
     )
 
     @SuppressLint("ApplySharedPref") // updateNow() must persist before the activity is recreated.
@@ -143,6 +148,8 @@ class ReaderPreferencesRepository private constructor(context: Context) {
             .putBoolean("harmonize_figures", p.harmonizeFigures)
             .putBoolean("volume_keys", p.volumeKeysTurnPage)
             .putBoolean("keep_screen_on", p.keepScreenOn)
+            .putString("default_import_profile", p.defaultImportProfile.storageKey)
+            .putBoolean("instant_dictionary", p.instantDictionaryOnSelect)
         if (commit) editor.commit() else editor.apply()
     }
 

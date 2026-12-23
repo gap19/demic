@@ -135,13 +135,16 @@ class MainActivity : AppCompatActivity() {
                 routeName = RouteNames.READER
             }
 
-            fun runImport(block: suspend (onProgress: (Int, Int) -> Unit) -> ArticleEntity) {
+            fun runImport(
+                openWhenDone: Boolean = true,
+                block: suspend (onProgress: (Int, Int) -> Unit) -> ArticleEntity
+            ) {
                 importJob?.cancel()
                 importProgress = ImportProgressState(0, 1)
                 importJob = scope.launch {
                     try {
                         val imported = block { cur, tot -> importProgress = ImportProgressState(cur, tot) }
-                        openReader(imported)
+                        if (openWhenDone) openReader(imported)
                     } catch (e: CancellationException) {
                         // Cancelled by the reader; partial files are removed by the repository.
                     } catch (e: Exception) {
@@ -161,13 +164,17 @@ class MainActivity : AppCompatActivity() {
                 openArticleId = null
                 lastOpened = null
                 routeName = RouteNames.LIBRARY
-                runImport { progress -> libraryRepo.importFromUri(uri, progress) }
+                val targetProfile = prefs.defaultImportProfile
+                runImport { progress -> libraryRepo.importFromUri(uri, targetProfile, progress) }
             }
 
             val filePickerLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocument()
             ) { uri ->
-                if (uri != null) runImport { progress -> libraryRepo.importFromUri(uri, progress) }
+                if (uri != null) {
+                    val targetProfile = prefs.defaultImportProfile
+                    runImport { progress -> libraryRepo.importFromUri(uri, targetProfile, progress) }
+                }
             }
 
             val targetId = openArticleId
@@ -190,6 +197,10 @@ class MainActivity : AppCompatActivity() {
                         LibraryScreen(
                             articles = articles,
                             importProgress = importProgress,
+                            selectedImportProfile = prefs.defaultImportProfile,
+                            onSelectImportProfile = { chosen ->
+                                prefsRepo.update { it.copy(defaultImportProfile = chosen) }
+                            },
                             errorMessage = importError,
                             onDismissError = { importError = null },
                             onImportClick = {
@@ -206,6 +217,11 @@ class MainActivity : AppCompatActivity() {
                             onOpenArticle = { article -> openReader(article) },
                             onUpdateStatus = { article, status ->
                                 scope.launch { libraryRepo.updateStatus(article.id, status) }
+                            },
+                            onReprocessArticle = { article, profile ->
+                                runImport(openWhenDone = false) { progress ->
+                                    libraryRepo.reprocessArticle(article, profile, progress)
+                                }
                             },
                             onDeleteArticle = { article ->
                                 scope.launch { libraryRepo.deleteArticle(article) }

@@ -1,0 +1,36 @@
+Demic Offline Trilingual Dictionary Data Notices
+================================================
+
+The precompiled read-only dictionary data files in this directory (`pt.demicdict`,
+`en.demicdict`, and `es.demicdict`) are standalone lexical data assets accessed at
+runtime by Demic's MIT-licensed dictionary reader engine. Demic's application source
+code remains licensed under the MIT License (`LICENSE`).
+
+1. English Dictionary (`en.demicdict`)
+   - Primary definitions and synsets: Open English WordNet 2024
+     (https://github.com/globalwordnet/english-wordnet), licensed under the
+     Creative Commons Attribution 4.0 International License (CC BY 4.0), derived
+     from Princeton WordNet (Princeton University WordNet License).
+   - Portuguese translation alignments: OpenWordNet-PT / OpenWN-PT via the Open
+     Multilingual Wordnet (CC BY 4.0 / CC BY-SA 3.0) and Portuguese/Spanish
+     Wiktionary translation tables (CC BY-SA 4.0).
+
+2. Portuguese Dictionary (`pt.demicdict`)
+   - Definitions and inflections extracted from the Portuguese Wiktionary
+     (`pt.wiktionary.org`, via Wiktextract / Kaikki.org), licensed under the
+     Creative Commons Attribution-ShareAlike 4.0 International License (CC BY-SA 4.0,
+     https://creativecommons.org/licenses/by-sa/4.0/).
+
+3. Spanish Dictionary (`es.demicdict`)
+   - Definitions, inflections, and Portuguese translations extracted from the
+     Spanish Wiktionary (`es.wiktionary.org`, via Wiktextract / Kaikki.org),
+     licensed under the Creative Commons Attribution-ShareAlike 4.0 International
+     License (CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/),
+     supplemented with cross-lingual Portuguese alignments from the Multilingual
+     Central Repository (MCR 3.0 Spanish WordNet, CC BY 3.0) and OpenWN-PT.
+
+ShareAlike Availability Notice:
+In accordance with Section 3(b) of the Creative Commons Attribution-ShareAlike 4.0
+International License, the adapted dictionary data files (`pt.demicdict`,
+`en.demicdict`, and `es.demicdict`) distributed with Demic are made available under
+CC BY-SA 4.0 in the public source repository alongside the application assets.

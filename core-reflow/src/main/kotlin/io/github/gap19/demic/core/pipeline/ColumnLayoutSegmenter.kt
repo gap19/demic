@@ -4,6 +4,7 @@ import io.github.gap19.demic.core.model.GlyphPosition
 import io.github.gap19.demic.core.model.GlyphSpacing
 import io.github.gap19.demic.core.model.NormalizedRect
 import io.github.gap19.demic.core.model.ProbedPage
+import io.github.gap19.demic.core.model.ResolvedDocumentProfile
 import kotlin.math.abs
 
 data class TextLineSegment(
@@ -66,13 +67,16 @@ class ColumnLayoutSegmenter {
         val segments: List<RawSegment>
     )
 
-    fun segmentPage(page: ProbedPage): PageColumnLayout {
+    fun segmentPage(
+        page: ProbedPage,
+        profile: ResolvedDocumentProfile = ResolvedDocumentProfile.ARTICLE
+    ): PageColumnLayout {
         val activeGlyphs = page.glyphs.filter { it.unicode.isNotEmpty() && abs(it.rotationDeg) < 35f }
         if (activeGlyphs.isEmpty()) {
             return PageColumnLayout(page.pageIndex, page.widthPt, page.heightPt, false, null, emptyList())
         }
 
-        val rawSegments = buildRawSegments(activeGlyphs)
+        val rawSegments = buildRawSegments(activeGlyphs, profile)
         if (rawSegments.isEmpty()) {
             return PageColumnLayout(page.pageIndex, page.widthPt, page.heightPt, false, null, emptyList())
         }
@@ -82,10 +86,14 @@ class ColumnLayoutSegmenter {
         val contentWidth = (contentRight - contentLeft).coerceAtLeast(1f)
 
         val rows = groupIntoVisualRows(rawSegments)
-        val gutter = findBestCentralGutter(rows, page.widthPt, contentWidth)
+        val gutter = findBestCentralGutter(rows, page.widthPt, contentWidth, profile)
 
         if (gutter == null) {
-            val orderedSingle = mergeSameRowSegments(rawSegments, page.widthPt)
+            val orderedSingle = mergeSameRowSegments(
+                segments = rawSegments,
+                maxSpan = page.widthPt,
+                wideSingleColumn = profile == ResolvedDocumentProfile.DISSERTATION
+            )
                 .sortedWith(compareBy<RawSegment> { it.baselineY }.thenBy { it.x0 })
                 .map { seg ->
                     seg.toLineSegment(page.pageIndex, 0, contentLeft, contentRight)
@@ -191,7 +199,8 @@ class ColumnLayoutSegmenter {
     private fun findBestCentralGutter(
         rows: List<VisualRow>,
         pageWidth: Float,
-        contentWidth: Float
+        contentWidth: Float,
+        profile: ResolvedDocumentProfile = ResolvedDocumentProfile.ARTICLE
     ): Float? {
         if (rows.size < 6) return null
         val searchMin = (pageWidth * 0.43f).toInt()
@@ -206,6 +215,7 @@ class ColumnLayoutSegmenter {
         while (x <= searchMax) {
             val xf = x.toFloat()
             var dualRows = 0
+            var crossingRows = 0
             var leftOnlyRows = 0
             var rightOnlyRows = 0
             var leftMax = 0f
@@ -215,7 +225,12 @@ class ColumnLayoutSegmenter {
 
             for (row in rows) {
                 val crosses = row.segments.any { it.x0 < xf - 3f && it.x1 > xf + 3f }
-                if (crosses) continue
+                if (crosses) {
+                    if (row.segments.any { (it.x1 - it.x0) >= contentWidth * 0.35f }) {
+                        crossingRows++
+                    }
+                    continue
+                }
                 val left = row.segments.filter { it.x1 <= xf + 3f }
                 val right = row.segments.filter { it.x0 >= xf - 3f }
                 if (left.isNotEmpty() && right.isNotEmpty()) {
@@ -238,8 +253,17 @@ class ColumnLayoutSegmenter {
             val avgR = if (rightWidths.isNotEmpty()) rightWidths.average().toFloat() else 0f
             val totalCleanSideRows = dualRows + minOf(leftOnlyRows, rightOnlyRows)
 
-            if (dualRows >= 4 &&
-                clearance >= 7f &&
+            val minDual = if (profile == ResolvedDocumentProfile.DISSERTATION) 8 else 4
+            val minClearance = if (profile == ResolvedDocumentProfile.DISSERTATION) 11f else 7f
+            val crossingDominated = if (profile == ResolvedDocumentProfile.DISSERTATION) {
+                crossingRows > dualRows
+            } else {
+                crossingRows >= dualRows * 4 && dualRows <= 4
+            }
+
+            if (!crossingDominated &&
+                dualRows >= minDual &&
+                clearance >= minClearance &&
                 avgL >= contentWidth * 0.14f &&
                 avgR >= contentWidth * 0.14f
             ) {
@@ -272,7 +296,10 @@ class ColumnLayoutSegmenter {
         return leftSpan >= contentWidth * 0.15f && rightSpan >= contentWidth * 0.15f
     }
 
-    private fun buildRawSegments(glyphs: List<GlyphPosition>): List<RawSegment> {
+    private fun buildRawSegments(
+        glyphs: List<GlyphPosition>,
+        profile: ResolvedDocumentProfile = ResolvedDocumentProfile.ARTICLE
+    ): List<RawSegment> {
         val byY = glyphs.sortedWith(compareBy<GlyphPosition> { it.baselineY }.thenBy { it.x })
         val rows = mutableListOf<MutableList<GlyphPosition>>()
 
@@ -293,6 +320,7 @@ class ColumnLayoutSegmenter {
             }
         }
 
+        val gapScale = if (profile == ResolvedDocumentProfile.DISSERTATION) 1.55f else 1.0f
         val segments = mutableListOf<RawSegment>()
         for (row in rows) {
             val sorted = row.sortedBy { it.x }
@@ -306,9 +334,9 @@ class ColumnLayoutSegmenter {
                     val minFont = minOf(prev.fontSizePt, g.fontSizePt).coerceAtLeast(6f)
                     val styleJump = abs(prev.fontSizePt - g.fontSizePt) > 1.2f
                     val splitThreshold = if (styleJump) {
-                        maxOf(9.5f, minFont * 1.15f)
+                        maxOf(9.5f, minFont * 1.15f) * gapScale
                     } else {
-                        maxOf(11.0f, minFont * 1.25f)
+                        maxOf(11.0f, minFont * 1.25f) * gapScale
                     }
                     if (gap > splitThreshold) {
                         makeRawSegment(current)?.let { segments.add(it) }
@@ -322,18 +350,30 @@ class ColumnLayoutSegmenter {
         return segments
     }
 
-    private fun mergeSameRowSegments(segments: List<RawSegment>, maxSpan: Float): List<RawSegment> {
+    private fun mergeSameRowSegments(
+        segments: List<RawSegment>,
+        maxSpan: Float,
+        wideSingleColumn: Boolean = false
+    ): List<RawSegment> {
         if (segments.size <= 1) return segments
         val sorted = segments.sortedWith(compareBy<RawSegment> { it.baselineY }.thenBy { it.x0 })
         val out = mutableListOf<RawSegment>()
         for (seg in sorted) {
             val prev = out.lastOrNull()
-            if (prev != null &&
+            val sameRow = prev != null &&
                 abs(seg.baselineY - prev.baselineY) <= maxOf(2.8f, minOf(prev.medianFontSize, seg.medianFontSize) * 0.45f) &&
                 seg.x0 >= prev.x1 - 2f &&
-                (seg.x0 - prev.x1) <= maxOf(24f, prev.medianFontSize * 3.0f) &&
                 (seg.x1 - prev.x0) <= maxSpan
-            ) {
+            val maxGap = if (prev != null && wideSingleColumn) {
+                // Allow merging stretched justified words OR right-aligned page numbers on ToC lines
+                val rightIsPageNum = PAGE_TAIL_REGEX.matches(seg.text.trim())
+                if (rightIsPageNum) maxSpan else maxOf(64f, prev.medianFontSize * 5.2f)
+            } else if (prev != null) {
+                maxOf(24f, prev.medianFontSize * 3.0f)
+            } else {
+                0f
+            }
+            if (prev != null && sameRow && (seg.x0 - prev.x1) <= maxGap) {
                 val combined = (prev.glyphs + seg.glyphs).sortedBy { it.x }
                 makeRawSegment(combined)?.let { out[out.lastIndex] = it }
             } else {
@@ -404,4 +444,8 @@ class ColumnLayoutSegmenter {
         columnLeftX = colLeft,
         columnRightX = colRight
     )
+
+    companion object {
+        private val PAGE_TAIL_REGEX = Regex("^(?:\\d{1,4}|[ivxlcdmIVXLCDM]{1,7})$")
+    }
 }

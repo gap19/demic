@@ -25,6 +25,17 @@
     <string name="library_delete_message">Deseja remover \"%1$s\" e suas anotações locais da biblioteca do Demic? O arquivo original armazenado fora do aplicativo permanecerá intacto.</string>
     <string name="library_mark_completed">Marcar como concluído</string>
     <string name="library_mark_reading">Marcar em leitura</string>
+    <string name="library_reprocess_as_article">Reprocessar como artigo científico</string>
+    <string name="library_reprocess_as_dissertation">Reprocessar como dissertação / texto livre</string>
+    <string name="library_profile_badge_article">Artigo</string>
+    <string name="library_profile_badge_dissertation">Dissertação</string>
+    <string name="library_import_profile_label">Tipo: %1$s</string>
+    <string name="profile_auto">Automático</string>
+    <string name="profile_article">Artigo científico (1–2 col.)</string>
+    <string name="profile_dissertation">Dissertação, tese ou preprint</string>
+    <string name="profile_auto_short">Auto</string>
+    <string name="profile_article_short">Artigo</string>
+    <string name="profile_dissertation_short">Dissertação / Livre</string>
     <string name="library_delete_action">Remover</string>
     <string name="library_import_error">Não foi possível processar este arquivo localmente.</string>
     <string name="import_error_encrypted">Este PDF é protegido por senha e não pode ser processado.</string>
@@ -42,6 +53,7 @@
     <string name="action_settings">Configurações</string>
     <string name="action_about">Sobre</string>
     <string name="action_search">Pesquisar</string>
+    <string name="action_define">Dicionário</string>
     <string name="action_highlight">Destacar</string>
     <string name="action_more_options">Mais opções</string>
 
@@ -86,6 +98,9 @@
     <string name="appearance_mode_paginated">Paginado (estilo Kindle)</string>
     <string name="appearance_mode_scroll">Rolagem contínua</string>
     <string name="appearance_harmonize_figures">Harmonizar figuras ao tom do papel</string>
+    <string name="appearance_instant_dictionary">Dicionário automático ao marcar palavra</string>
+    <string name="appearance_conversion_profile">Perfil de conversão do PDF</string>
+    <string name="appearance_conversion_profile_hint">Reconstrói o refluxo deste PDF preservando seus destaques e anotações.</string>
 
     <!-- Painéis Acadêmicos -->
     <string name="panel_tab_toc">Seções</string>
@@ -107,6 +122,14 @@
     <string name="selection_note_hint">Acrescente uma nota de estudo opcional para esta passagem</string>
     <string name="selection_save_highlight">Salvar destaque</string>
     <string name="selection_open_original">Consultar parágrafo no PDF original</string>
+    <string name="selection_lookup_dictionary">Consultar no dicionário offline</string>
+    <string name="dictionary_sheet_title">Dicionário offline</string>
+    <string name="dictionary_search_hint">Consultar palavra em PT, EN ou ES</string>
+    <string name="dictionary_inflected_from">Forma flexionada de «%1$s»</string>
+    <string name="dictionary_also_form_of">Também forma de: %1$s</string>
+    <string name="dictionary_pt_translation_label">Tradução em português</string>
+    <string name="dictionary_not_found">Nenhum verbete encontrado no dicionário offline de %1$s.</string>
+    <string name="dictionary_expand">Verbete completo</string>
     <string name="color_ochre">Ocre</string>
     <string name="color_sage">Sálvia</string>
     <string name="color_slate">Ardósia</string>
@@ -125,6 +148,10 @@
     <string name="settings_volume_keys_desc">Permite avançar e retroceder páginas no modo paginado utilizando os botões laterais de volume.</string>
     <string name="settings_keep_screen_on">Manter a tela ativa durante a leitura</string>
     <string name="settings_keep_screen_on_desc">Impede o desligamento automático do visor em sessões contínuas de estudo.</string>
+    <string name="settings_instant_dictionary">Cartão de dicionário ao marcar palavra (estilo Kindle)</string>
+    <string name="settings_instant_dictionary_desc">Exibe automaticamente a definição offline (PT, EN, ES) e a tradução para o português ao selecionar uma palavra.</string>
+    <string name="settings_default_profile_section">Perfil padrão de conversão de PDF</string>
+    <string name="settings_default_profile_desc">O modo Automático analisa extensão, colunas, entrelinha e marcadores pré-textuais para preservar o fluxo de artigos de revista e otimizar dissertações, teses, preprints e textos longos.</string>
     <string name="settings_privacy_section">Garantia de operação offline</string>
     <string name="settings_privacy_summary">Esta aplicação não declara permissões de rede do Android (INTERNET ou ACCESS_NETWORK_STATE). Nenhum documento, anotação ou registro diagnóstico pode sair deste dispositivo.</string>
 
@@ -137,5 +164,5 @@
     <string name="about_license_heading">Licença de Código Aberto (MIT)</string>
     <string name="about_license_body">Distribuído sob a Licença MIT. Código-fonte público disponível em github.com/gap19/demic.</string>
     <string name="about_third_party_heading">Componentes de Código Aberto de Terceiros</string>
-    <string name="about_third_party_body">PDFBox-Android (Licença Apache 2.0); AndroidX, Jetpack Compose, Room e WebKit (Licença Apache 2.0); Jsoup (Licença MIT); Biblioteca Padrão Kotlin e Coroutines (Licença Apache 2.0); famílias tipográficas Literata, Source Serif 4, Inter e Atkinson Hyperlegible (SIL Open Font License 1.1).</string>
+    <string name="about_third_party_body">PDFBox-Android (Licença Apache 2.0); AndroidX, Jetpack Compose, Room e WebKit (Licença Apache 2.0); Jsoup (Licença MIT); Biblioteca Padrão Kotlin e Coroutines (Licença Apache 2.0); famílias tipográficas Literata, Source Serif 4, Inter e Atkinson Hyperlegible (SIL Open Font License 1.1); bases lexicais offline derivadas do Open English WordNet (CC BY 4.0 / Princeton WordNet License), OpenWordNet-PT e MCR 3.0 Spanish WordNet (CC BY 4.0 / CC BY 3.0) e Wikcionário em português e espanhol via Wiktextract (CC BY-SA 4.0, arquivos de dados independentes em assets/dictionaries/).</string>
 </resources>

@@ -63,6 +63,24 @@ class HtmlChapterBuilder {
                     sb.append("</p>\n")
                 }
 
+                is ReflowBlock.BlockQuote -> {
+                    sb.append("<blockquote id=\"").append(escapeAttr(block.anchorId)).append("\"")
+                        .append(" class=\"academic-quote\"")
+                        .append(" data-anchor=\"").append(escapeAttr(block.anchorId)).append("\"")
+                        .append(" data-pdf-page=\"").append(block.sourcePage).append("\">")
+                    renderSpans(sb, block.spans)
+                    sb.append("</blockquote>\n")
+                }
+
+                is ReflowBlock.Footnote -> {
+                    sb.append("<aside id=\"").append(escapeAttr(block.anchorId)).append("\"")
+                        .append(" class=\"page-footnote\"")
+                        .append(" data-anchor=\"").append(escapeAttr(block.anchorId)).append("\"")
+                        .append(" data-pdf-page=\"").append(block.sourcePage).append("\">")
+                    renderSpans(sb, block.spans)
+                    sb.append("</aside>\n")
+                }
+
                 is ReflowBlock.DisplayEquation -> {
                     val eqStyle = buildString {
                         if (block.widthEm > 0f) append("width:min(100%,").append(fmt(block.widthEm)).append("em);")

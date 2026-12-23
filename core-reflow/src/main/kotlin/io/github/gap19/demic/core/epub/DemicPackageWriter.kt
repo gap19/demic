@@ -76,6 +76,8 @@ class DemicPackageWriter(
                 """body { font-family: serif; line-height: 1.55; margin: 1.2em; }
 h1, h2, h3 { line-height: 1.25; }
 p { text-align: justify; hyphens: auto; margin: 0 0 0.75em 0; }
+blockquote.academic-quote { font-size: 0.92em; margin: 0.85em 0 0.95em 1.2em; padding-left: 0.8em; border-left: 1.5px solid #bbb; }
+aside.page-footnote { font-size: 0.83em; color: #555; margin: 0.45em 0; padding-left: 0.6em; border-left: 1px dotted #bbb; }
 figure { margin: 1.2em 0; text-align: center; }
 img { max-width: 100%; height: auto; }
 figcaption { font-size: 0.88em; margin-top: 0.4em; }

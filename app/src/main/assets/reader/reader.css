@@ -266,6 +266,29 @@ body[data-mode="scroll"] #content-root {
   border-bottom: 0.5px solid var(--rule);
 }
 
+.academic-quote {
+  font-size: 0.91em;
+  line-height: 1.48;
+  margin: 0.85em 0 0.95em 0;
+  padding: 0.15em 0 0.15em 1.05em;
+  border-left: 1.5px solid var(--rule);
+  color: var(--fg);
+  text-align: var(--text-align);
+  hyphens: var(--hyphens);
+  -webkit-hyphens: var(--hyphens);
+}
+
+.page-footnote {
+  font-size: 0.82em;
+  line-height: 1.42;
+  color: var(--muted);
+  margin: 0.45em 0 0.65em 0;
+  padding: 0.38em 0 0 0.65em;
+  border-left: 1px dotted var(--rule);
+  text-align: left;
+  hyphens: none;
+}
+
 var.math-var {
   font-family: 'Source Serif 4', 'Literata', Georgia, serif;
   font-style: italic;

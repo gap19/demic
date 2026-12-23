@@ -137,7 +137,12 @@ class EpubImporter(
             opfDoc.select("dc|creator, creator").mapNotNull { it.text().trim().takeIf(String::isNotBlank) }
                 .joinToString(", ").takeIf { it.isNotBlank() }?.let { authors = it }
             opfDoc.selectFirst("dc|language, language")?.text()?.trim()?.takeIf { it.isNotBlank() }?.let {
-                language = if (it.lowercase().startsWith("pt")) "pt-BR" else "en"
+                val lowLang = it.lowercase()
+                language = when {
+                    lowLang.startsWith("pt") -> "pt-BR"
+                    lowLang.startsWith("es") -> "es"
+                    else -> "en"
+                }
             }
 
             val idToHref = mutableMapOf<String, String>()

@@ -7,11 +7,13 @@ import io.github.gap19.demic.core.model.NormalizedRect
 import io.github.gap19.demic.core.model.PdfInternalLink
 import io.github.gap19.demic.core.model.PdfOutlineItem
 import io.github.gap19.demic.core.model.ProbedPage
+import io.github.gap19.demic.core.pipeline.DiacriticAndGlyphNormalizer
 import io.github.gap19.demic.core.pipeline.PdfDocumentProbe
 import org.apache.pdfbox.contentstream.PDFGraphicsStreamEngine
 import org.apache.pdfbox.cos.COSName
 import org.apache.pdfbox.pdmodel.PDDocument
 import org.apache.pdfbox.pdmodel.PDPage
+import org.apache.pdfbox.pdmodel.font.PDSimpleFont
 import org.apache.pdfbox.pdmodel.graphics.image.PDImage
 import org.apache.pdfbox.pdmodel.interactive.action.PDActionGoTo
 import org.apache.pdfbox.pdmodel.interactive.action.PDActionURI
@@ -50,10 +52,10 @@ class JvmPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
         get() = document.numberOfPages
 
     override val rawMetadataTitle: String?
-        get() = document.documentInformation?.title
+        get() = DiacriticAndGlyphNormalizer.repairMetadataMojibake(document.documentInformation?.title)
 
     override val rawMetadataAuthor: String?
-        get() = document.documentInformation?.author
+        get() = DiacriticAndGlyphNormalizer.repairMetadataMojibake(document.documentInformation?.author)
 
     override val outlines: List<PdfOutlineItem> by lazy { extractOutlines() }
 
@@ -157,13 +159,31 @@ class JvmPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
             }
 
             override fun processTextPosition(text: TextPosition) {
-                val unicode = text.unicode ?: return
-                if (unicode.isEmpty()) return
-                val fontName = text.font?.name ?: ""
+                val font = text.font
+                val fontName = font?.name ?: ""
                 val lowerFont = fontName.lowercase()
                 val isBold = lowerFont.contains("bold") || lowerFont.contains("bx") || lowerFont.contains("demi") || lowerFont.contains("black") || lowerFont.contains("heavy") || lowerFont.contains("medi")
                 val isItalic = lowerFont.contains("italic") || lowerFont.contains("oblique") || lowerFont.contains("ti") && lowerFont.contains("cm") || lowerFont.contains("sl")
                 val isMath = lowerFont.contains("cmmi") || lowerFont.contains("cmsy") || lowerFont.contains("cmex") || lowerFont.contains("msbm") || lowerFont.contains("msam") || lowerFont.contains("math") || lowerFont.contains("symbol") || lowerFont.contains("stix")
+
+                val rawCode = text.characterCodes?.firstOrNull() ?: -1
+                val rawUnicode = text.unicode
+                val glyphName = if (rawCode >= 0 && (rawUnicode.isNullOrEmpty() || rawUnicode.contains('\uFFFD'))) {
+                    try {
+                        (font as? PDSimpleFont)?.encoding?.getName(rawCode)
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else {
+                    null
+                }
+                val unicode = DiacriticAndGlyphNormalizer.decodeGlyphText(
+                    rawUnicode = rawUnicode,
+                    glyphName = glyphName,
+                    rawCode = rawCode,
+                    isMathFont = isMath
+                )
+                if (unicode.isEmpty()) return
 
                 val matrix = text.textMatrix
                 val angleRad = atan2(matrix.shearY.toDouble(), matrix.scaleX.toDouble())
@@ -326,8 +346,9 @@ class JvmPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
             while (cur != null && guard++ < 2000) {
                 val destPage = try { cur.findDestinationPage(document) } catch (_: Exception) { null }
                 val idx = if (destPage != null) document.pages.indexOf(destPage) else -1
-                if (idx >= 0 && !cur.title.isNullOrBlank()) {
-                    result.add(PdfOutlineItem(cur.title.trim(), idx, level))
+                val cleanTitle = DiacriticAndGlyphNormalizer.repairMetadataMojibake(cur.title)?.trim()
+                if (idx >= 0 && !cleanTitle.isNullOrBlank()) {
+                    result.add(PdfOutlineItem(cleanTitle, idx, level))
                 }
                 if (level < 4) walk(cur.firstChild, level + 1)
                 cur = cur.nextSibling

@@ -30,6 +30,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.gap19.demic.BuildConfig
 import io.github.gap19.demic.R
+import io.github.gap19.demic.core.model.ReflowProfile
 import io.github.gap19.demic.data.ReaderPreferences
 import io.github.gap19.demic.locale.LanguagePreference
 
@@ -110,6 +111,45 @@ fun SettingsScreen(
                 description = stringResource(R.string.settings_keep_screen_on_desc),
                 checked = preferences.keepScreenOn,
                 onCheckedChange = { c -> onUpdatePreferences { it.copy(keepScreenOn = c) } }
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            SettingsSwitchRow(
+                title = stringResource(R.string.settings_instant_dictionary),
+                description = stringResource(R.string.settings_instant_dictionary_desc),
+                checked = preferences.instantDictionaryOnSelect,
+                onCheckedChange = { c -> onUpdatePreferences { it.copy(instantDictionaryOnSelect = c) } }
+            )
+
+            Spacer(modifier = Modifier.height(18.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+            Spacer(modifier = Modifier.height(18.dp))
+
+            Text(
+                text = stringResource(R.string.settings_default_profile_section),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.settings_default_profile_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            LanguageRadioRow(
+                label = stringResource(R.string.profile_auto),
+                selected = preferences.defaultImportProfile == ReflowProfile.AUTO,
+                onClick = { onUpdatePreferences { it.copy(defaultImportProfile = ReflowProfile.AUTO) } }
+            )
+            LanguageRadioRow(
+                label = stringResource(R.string.profile_article),
+                selected = preferences.defaultImportProfile == ReflowProfile.ARTICLE,
+                onClick = { onUpdatePreferences { it.copy(defaultImportProfile = ReflowProfile.ARTICLE) } }
+            )
+            LanguageRadioRow(
+                label = stringResource(R.string.profile_dissertation),
+                selected = preferences.defaultImportProfile == ReflowProfile.DISSERTATION,
+                onClick = { onUpdatePreferences { it.copy(defaultImportProfile = ReflowProfile.DISSERTATION) } }
             )
 
             Spacer(modifier = Modifier.height(18.dp))

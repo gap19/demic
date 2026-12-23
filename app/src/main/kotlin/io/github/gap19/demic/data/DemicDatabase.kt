@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [ArticleEntity::class, AnnotationEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class DemicDatabase : RoomDatabase() {
@@ -25,6 +25,13 @@ abstract class DemicDatabase : RoomDatabase() {
             }
         }
 
+        /** v0.3.0: persisted document conversion profile (article vs dissertation/preprint). */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE articles ADD COLUMN documentProfile TEXT NOT NULL DEFAULT 'article'")
+            }
+        }
+
         @Volatile
         private var instance: DemicDatabase? = null
 
@@ -35,7 +42,7 @@ abstract class DemicDatabase : RoomDatabase() {
                     DemicDatabase::class.java,
                     "demic_library.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

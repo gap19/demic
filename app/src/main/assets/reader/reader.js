@@ -15,6 +15,10 @@
     touchStartTime: 0,
     pinchStartDist: 0,
     pinchAccumDelta: 0,
+    isTouching: false,
+    instantDictionary: true,
+    dictTimer: null,
+    lastDictSignature: '',
     searchHits: [],
     searchIndex: -1,
     searchQuery: ''
@@ -390,31 +394,89 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Selection actions (triggered from the native text selection toolbar)
+  // Selection actions (triggered from the native text selection toolbar & auto dictionary)
   // ---------------------------------------------------------------------------
 
-  function captureSelection(kind) {
+  function readCurrentSelection() {
     const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0) return false;
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
     const range = sel.getRangeAt(0);
     const startEl = range.startContainer.nodeType === Node.TEXT_NODE ? range.startContainer.parentElement : range.startContainer;
     let block = startEl && startEl.closest ? startEl.closest('[data-anchor]') : null;
-    if (!block || !root.contains(block)) return false;
+    if (!block || !root.contains(block)) return null;
     while (block.parentElement && block.parentElement.closest('[data-anchor]')) block = block.parentElement.closest('[data-anchor]');
     const meta = blockMeta(block);
     const blockText = block.textContent || '';
-    const start = offsetWithinBlock(block, range.startContainer, range.startOffset);
+    let start = offsetWithinBlock(block, range.startContainer, range.startOffset);
     let end;
     if (block.contains(range.endContainer)) {
       end = offsetWithinBlock(block, range.endContainer, range.endOffset);
     } else {
       end = blockText.length;
     }
-    if (end <= start) return false;
-    const text = blockText.substring(start, end).trim();
-    if (!text) return false;
+    while (start < end && /\s/.test(blockText.charAt(start))) start++;
+    while (end > start && /\s/.test(blockText.charAt(end - 1))) end--;
+    if (end <= start) return null;
+    const text = blockText.substring(start, end);
+    if (!text) return null;
+    return {
+      anchorId: meta.anchorId,
+      pdfPage: meta.pdfPage,
+      text: text,
+      start: start,
+      end: end
+    };
+  }
+
+  function isSingleDictionaryTerm(text) {
+    if (!text || text.length < 2 || text.length > 34) return false;
+    if (/[.,;:?!()\n\r"\u201c\u201d\u00ab\u00bb[\]]/.test(text)) return false;
+    const normalized = text.replace(/\s+/g, ' ').trim();
+    const parts = normalized.split(' ');
+    if (parts.length > 2) return false;
+    if (parts.length === 2 && normalized.length > 22) return false;
+    return /[a-zA-Z\u00C0-\u024F]/.test(normalized);
+  }
+
+  function scheduleAutoDictionaryCheck() {
+    if (state.dictTimer) {
+      clearTimeout(state.dictTimer);
+      state.dictTimer = null;
+    }
+    if (!state.instantDictionary || !state.chapterReady) return;
+    state.dictTimer = setTimeout(function () {
+      state.dictTimer = null;
+      if (state.isTouching || !state.instantDictionary || !state.chapterReady) return;
+      const info = readCurrentSelection();
+      const b = bridge();
+      if (!info) {
+        if (state.lastDictSignature) {
+          state.lastDictSignature = '';
+          if (b && b.onWordSelectionCleared) b.onWordSelectionCleared();
+        }
+        return;
+      }
+      if (!isSingleDictionaryTerm(info.text)) {
+        if (state.lastDictSignature) {
+          state.lastDictSignature = '';
+          if (b && b.onWordSelectionCleared) b.onWordSelectionCleared();
+        }
+        return;
+      }
+      const sig = info.anchorId + ':' + info.start + ':' + info.end + ':' + info.text;
+      if (sig === state.lastDictSignature) return;
+      state.lastDictSignature = sig;
+      if (b && b.onWordSelectedForDictionary) {
+        b.onWordSelectedForDictionary(info.anchorId, info.pdfPage, info.text, info.start, info.end);
+      }
+    }, 240);
+  }
+
+  function captureSelection(kind) {
+    const info = readCurrentSelection();
+    if (!info) return false;
     const b = bridge();
-    if (b && b.onSelectionAction) b.onSelectionAction(kind, meta.anchorId, meta.pdfPage, text, start, end);
+    if (b && b.onSelectionAction) b.onSelectionAction(kind, info.anchorId, info.pdfPage, info.text, info.start, info.end);
     return true;
   }
 
@@ -429,6 +491,7 @@
     document.body.setAttribute('data-mode', prefs.mode || 'paginated');
     document.body.setAttribute('data-harmonize', prefs.harmonizeFigures ? 'true' : 'false');
     state.mode = prefs.mode || 'paginated';
+    state.instantDictionary = prefs.instantDictionary !== false;
     const s = document.documentElement.style;
     s.setProperty('--font-size', (prefs.fontSizeSp || 18) + 'px');
     s.setProperty('--line-height', String(prefs.lineHeight || 1.58));
@@ -472,6 +535,7 @@
   }
 
   viewport.addEventListener('touchstart', function (ev) {
+    state.isTouching = true;
     if (ev.touches.length === 2) {
       const dx = ev.touches[0].clientX - ev.touches[1].clientX;
       const dy = ev.touches[0].clientY - ev.touches[1].clientY;
@@ -500,6 +564,10 @@
   }, { passive: true });
 
   viewport.addEventListener('touchend', function (ev) {
+    if (ev.touches.length === 0) {
+      state.isTouching = false;
+      scheduleAutoDictionaryCheck();
+    }
     if (state.pinchStartDist > 0 && ev.touches.length < 2) {
       state.pinchStartDist = 0;
       return;
@@ -529,6 +597,15 @@
       }
     }
   }, { passive: true });
+
+  viewport.addEventListener('touchcancel', function () {
+    state.isTouching = false;
+    scheduleAutoDictionaryCheck();
+  }, { passive: true });
+
+  document.addEventListener('selectionchange', function () {
+    scheduleAutoDictionaryCheck();
+  });
 
   let scrollTimer = null;
   window.addEventListener('scroll', function () {
@@ -639,6 +716,13 @@
     },
     clearSearch: function () {
       clearSearch();
+    },
+    clearSelection: function () {
+      state.lastDictSignature = '';
+      try {
+        const sel = window.getSelection();
+        if (sel) sel.removeAllRanges();
+      } catch (e) {}
     },
     captureSelection: captureSelection
   };

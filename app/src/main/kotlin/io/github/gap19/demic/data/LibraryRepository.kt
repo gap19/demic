@@ -11,6 +11,7 @@ import io.github.gap19.demic.core.epub.DemicPackageWriter
 import io.github.gap19.demic.core.epub.EpubImporter
 import io.github.gap19.demic.core.epub.EpubLimitExceededException
 import io.github.gap19.demic.core.model.DemicManifest
+import io.github.gap19.demic.core.model.ReflowProfile
 import io.github.gap19.demic.core.pipeline.AcademicReflowEngine
 import io.github.gap19.demic.pdf.AndroidPdfDocumentProbe
 import kotlinx.coroutines.CancellationException
@@ -75,6 +76,7 @@ class LibraryRepository(context: Context) {
 
     suspend fun importFromUri(
         uri: Uri,
+        profile: ReflowProfile = ReflowProfile.AUTO,
         onProgress: (current: Int, total: Int) -> Unit
     ): ArticleEntity {
         val displayName = withContext(Dispatchers.IO) { resolveDisplayName(uri) }
@@ -91,7 +93,7 @@ class LibraryRepository(context: Context) {
                     FileOutputStream(localSource).use { output -> input.copyTo(output) }
                 } ?: throw ImportFailure(ImportFailure.Reason.UNREADABLE)
             }
-            processLocalFile(docId, localSource, cacheDir, docDir, displayName, isEpub, null, onProgress)
+            processLocalFile(docId, localSource, cacheDir, cacheDir, docDir, File(docDir, "cover.png"), null, displayName, isEpub, null, profile, onProgress).second
         }
     }
 
@@ -106,35 +108,220 @@ class LibraryRepository(context: Context) {
                     FileOutputStream(localSource).use { output -> input.copyTo(output) }
                 }
             }
-            processLocalFile(docId, localSource, cacheDir, docDir, "demic_sample_paper.pdf", false, null, onProgress)
+            processLocalFile(docId, localSource, cacheDir, cacheDir, docDir, File(docDir, "cover.png"), null, "demic_sample_paper.pdf", false, null, ReflowProfile.ARTICLE, onProgress).second
         }
     }
 
-    /** Rebuilds the reflow cache of an existing document from its stored source file. */
-    suspend fun reprocessArticle(article: ArticleEntity, onProgress: (current: Int, total: Int) -> Unit): ArticleEntity {
+    /**
+     * Rebuilds the reflow cache of an existing document into a staging directory,
+     * swaps it into place only after conversion completes, and re-anchors saved
+     * highlights and notes onto the new paragraphs.
+     */
+    suspend fun reprocessArticle(
+        article: ArticleEntity,
+        profile: ReflowProfile = ReflowProfile.fromKey(article.documentProfile),
+        onProgress: (current: Int, total: Int) -> Unit
+    ): ArticleEntity {
         val source = File(article.localSourcePath)
         if (!source.isFile) throw ImportFailure(ImportFailure.Reason.UNREADABLE)
         val docDir = source.parentFile ?: throw ImportFailure(ImportFailure.Reason.UNREADABLE)
         val cacheDir = File(article.cacheDirPath)
+        val stagingDir = File(docDir, "cache_staging")
+        val backupDir = File(docDir, "cache_backup")
+        val stagingCover = File(docDir, "cover_staging.png")
+        val finalCover = File(docDir, "cover.png")
+
         withContext(Dispatchers.IO) {
-            cacheDir.deleteRecursively()
-            cacheDir.mkdirs()
+            stagingDir.deleteRecursively()
+            stagingDir.mkdirs()
+            stagingCover.delete()
         }
+
         return try {
-            processLocalFile(
+            val (manifest, updatedEntity) = processLocalFile(
                 docId = article.id,
                 localSource = source,
-                cacheDir = cacheDir,
+                workingCacheDir = stagingDir,
+                finalCacheDir = cacheDir,
                 docDir = docDir,
+                coverDest = stagingCover,
+                finalCoverPath = if (stagingCover.isFile) finalCover.absolutePath else article.coverThumbPath,
                 displayName = source.name,
                 isEpub = source.extension.equals("epub", true),
                 existing = article,
-                onProgress = onProgress
+                profile = profile,
+                onProgress = onProgress,
+                persistToDb = false
             )
+
+            withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                swapCacheDirectories(stagingDir, cacheDir, backupDir)
+                if (stagingCover.isFile) {
+                    if (finalCover.exists()) finalCover.delete()
+                    if (!stagingCover.renameTo(finalCover)) {
+                        stagingCover.copyTo(finalCover, overwrite = true)
+                        stagingCover.delete()
+                    }
+                }
+                val finalEntity = updatedEntity.copy(
+                    coverThumbPath = finalCover.takeIf { it.isFile }?.absolutePath
+                )
+                dao.upsertArticle(finalEntity)
+                reanchorAnnotations(article.id, cacheDir, manifest)
+                finalEntity
+            }
         } catch (t: Throwable) {
+            withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                stagingDir.deleteRecursively()
+                stagingCover.delete()
+                if (!cacheDir.exists() && backupDir.exists()) {
+                    backupDir.renameTo(cacheDir)
+                }
+            }
             throw mapFailure(t)
         }
     }
+
+    private fun swapCacheDirectories(stagingDir: File, cacheDir: File, backupDir: File) {
+        if (backupDir.exists()) backupDir.deleteRecursively()
+        val hadExisting = cacheDir.exists()
+        if (hadExisting && !cacheDir.renameTo(backupDir)) {
+            cacheDir.copyRecursively(backupDir, overwrite = true)
+            cacheDir.deleteRecursively()
+        }
+        if (!stagingDir.renameTo(cacheDir)) {
+            try {
+                cacheDir.mkdirs()
+                stagingDir.copyRecursively(cacheDir, overwrite = true)
+                stagingDir.deleteRecursively()
+            } catch (t: Throwable) {
+                cacheDir.deleteRecursively()
+                if (hadExisting && backupDir.exists()) backupDir.renameTo(cacheDir)
+                throw t
+            }
+        }
+        if (backupDir.exists()) backupDir.deleteRecursively()
+    }
+
+    private data class AnchoredBlockText(
+        val chapterIndex: Int,
+        val anchorId: String,
+        val pdfPage: Int,
+        val rawText: String,
+        val normalizedText: String,
+        val normToRaw: IntArray
+    )
+
+    private suspend fun reanchorAnnotations(
+        articleId: String,
+        cacheDir: File,
+        manifest: DemicManifest
+    ) {
+        val existingNotes = dao.getAnnotations(articleId)
+        if (existingNotes.isEmpty()) return
+
+        val blocks = withContext(Dispatchers.Default) {
+            val collected = ArrayList<AnchoredBlockText>()
+            for (ch in manifest.chapters) {
+                val file = File(cacheDir, ch.htmlFile)
+                if (!file.isFile) continue
+                val doc = Jsoup.parse(file.readText(Charsets.UTF_8))
+                val topBlocks = doc.select("[data-anchor]")
+                    .filter { el -> el.parents().none { it.hasAttr("data-anchor") } }
+                for (el in topBlocks) {
+                    val anchorId = el.attr("data-anchor")
+                    if (anchorId.isEmpty()) continue
+                    val pdfPage = el.attr("data-pdf-page").toIntOrNull() ?: ch.startPdfPage
+                    val raw = el.wholeText()
+                    if (raw.isEmpty()) continue
+                    val (norm, map) = normalizeWithRawMap(raw)
+                    collected.add(AnchoredBlockText(ch.index, anchorId, pdfPage, raw, norm, map))
+                }
+            }
+            collected
+        }
+        if (blocks.isEmpty()) return
+
+        for (ann in existingNotes) {
+            val query = ann.selectedText
+            if (query.isBlank()) continue
+            val normQuery = collapseWhitespace(query)
+
+            val candidateGroups = sequenceOf(
+                blocks.filter { it.pdfPage == ann.pdfPage },
+                blocks.filter { kotlin.math.abs(it.pdfPage - ann.pdfPage) == 1 },
+                blocks
+            )
+            var matched: Triple<AnchoredBlockText, Int, Int>? = null
+            for (group in candidateGroups) {
+                for (blk in group) {
+                    val exact = blk.rawText.indexOf(query)
+                    if (exact >= 0) {
+                        matched = Triple(blk, exact, exact + query.length)
+                        break
+                    }
+                    if (normQuery.isNotEmpty()) {
+                        val nIdx = blk.normalizedText.indexOf(normQuery)
+                        if (nIdx >= 0) {
+                            val rawStart = blk.normToRaw[nIdx]
+                            val rawEnd = blk.normToRaw[nIdx + normQuery.length - 1] + 1
+                            matched = Triple(blk, rawStart, rawEnd)
+                            break
+                        }
+                    }
+                }
+                if (matched != null) break
+            }
+            if (matched != null) {
+                val (blk, newStart, newEnd) = matched
+                if (blk.chapterIndex != ann.chapterIndex ||
+                    blk.anchorId != ann.paragraphId ||
+                    blk.pdfPage != ann.pdfPage ||
+                    newStart != ann.startOffset ||
+                    newEnd != ann.endOffset
+                ) {
+                    dao.insertAnnotation(
+                        ann.copy(
+                            chapterIndex = blk.chapterIndex,
+                            paragraphId = blk.anchorId,
+                            pdfPage = blk.pdfPage,
+                            startOffset = newStart,
+                            endOffset = newEnd
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun normalizeWithRawMap(raw: String): Pair<String, IntArray> {
+        val sb = StringBuilder(raw.length)
+        val map = IntArray(raw.length)
+        var outLen = 0
+        var lastWasSpace = true
+        for (i in raw.indices) {
+            val ch = raw[i]
+            if (ch.isWhitespace()) {
+                if (!lastWasSpace) {
+                    sb.append(' ')
+                    map[outLen++] = i
+                    lastWasSpace = true
+                }
+            } else {
+                sb.append(ch)
+                map[outLen++] = i
+                lastWasSpace = false
+            }
+        }
+        if (outLen > 0 && sb[outLen - 1] == ' ') {
+            outLen--
+            sb.setLength(outLen)
+        }
+        return sb.toString() to map.copyOf(outLen)
+    }
+
+    private fun collapseWhitespace(text: String): String =
+        text.trim().replace(Regex("\\s+"), " ")
 
     private suspend fun guardedImport(docDir: File, block: suspend () -> ArticleEntity): ArticleEntity {
         docDir.mkdirs()
@@ -160,37 +347,42 @@ class LibraryRepository(context: Context) {
     private suspend fun processLocalFile(
         docId: String,
         localSource: File,
-        cacheDir: File,
+        workingCacheDir: File,
+        finalCacheDir: File,
         docDir: File,
+        coverDest: File,
+        finalCoverPath: String?,
         displayName: String,
         isEpub: Boolean,
         existing: ArticleEntity?,
-        onProgress: (current: Int, total: Int) -> Unit
-    ): ArticleEntity {
+        profile: ReflowProfile,
+        onProgress: (current: Int, total: Int) -> Unit,
+        persistToDb: Boolean = true
+    ): Pair<DemicManifest, ArticleEntity> {
         val job = coroutineContext[Job]
         val cancellableProgress: (Int, Int) -> Unit = { cur, tot ->
             if (job != null && !job.isActive) throw CancellationException("Import cancelled")
             onProgress(cur, tot)
         }
-        val coverThumb = File(docDir, "cover.png")
 
         val manifest: DemicManifest = withContext(Dispatchers.Default) {
             if (isEpub) {
                 cancellableProgress(1, 2)
                 val m = localSource.inputStream().use { stream ->
-                    epubImporter.importToCacheDir(stream, docId, displayName.substringBeforeLast('.'), cacheDir)
+                    epubImporter.importToCacheDir(stream, docId, displayName.substringBeforeLast('.'), workingCacheDir)
                 }
-                m.coverImageFile?.let { writeScaledCover(File(cacheDir, it), coverThumb) }
+                m.coverImageFile?.let { writeScaledCover(File(workingCacheDir, it), coverDest) }
                 cancellableProgress(2, 2)
                 m
             } else {
                 AndroidPdfDocumentProbe(localSource).use { probe ->
-                    probe.renderCoverThumbnail(coverThumb)
+                    probe.renderCoverThumbnail(coverDest)
                     reflowEngine.processToCacheDir(
                         probe = probe,
                         documentId = docId,
                         fallbackFileName = displayName,
-                        outputDir = cacheDir,
+                        outputDir = workingCacheDir,
+                        profile = profile,
                         onProgress = cancellableProgress
                     ).manifest
                 }
@@ -206,8 +398,8 @@ class LibraryRepository(context: Context) {
             authors = manifest.authors,
             sourceFormat = manifest.sourceFormat,
             localSourcePath = localSource.absolutePath,
-            cacheDirPath = cacheDir.absolutePath,
-            coverThumbPath = coverThumb.takeIf { it.isFile }?.absolutePath,
+            cacheDirPath = finalCacheDir.absolutePath,
+            coverThumbPath = finalCoverPath ?: coverDest.takeIf { it.isFile }?.absolutePath,
             pageCount = manifest.pageCount,
             detectedColumns = manifest.detectedColumnsMode,
             language = manifest.language,
@@ -218,12 +410,15 @@ class LibraryRepository(context: Context) {
             currentPdfPage = (existing?.currentPdfPage ?: 0).coerceIn(0, maxPage),
             addedAtEpochMs = existing?.addedAtEpochMs ?: now,
             lastReadAtEpochMs = existing?.lastReadAtEpochMs ?: now,
-            currentCharOffset = (existing?.currentCharOffset ?: 0).coerceAtLeast(0)
+            currentCharOffset = (existing?.currentCharOffset ?: 0).coerceAtLeast(0),
+            documentProfile = manifest.documentProfile
         )
-        withContext(Dispatchers.IO) {
-            dao.upsertArticle(entity)
+        if (persistToDb) {
+            withContext(Dispatchers.IO) {
+                dao.upsertArticle(entity)
+            }
         }
-        return entity
+        return manifest to entity
     }
 
     private fun writeScaledCover(source: File, destination: File, targetWidth: Int = 260) {

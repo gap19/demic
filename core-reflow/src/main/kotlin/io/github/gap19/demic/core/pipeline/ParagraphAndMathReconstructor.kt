@@ -2,8 +2,11 @@ package io.github.gap19.demic.core.pipeline
 
 import io.github.gap19.demic.core.model.GlyphPosition
 import io.github.gap19.demic.core.model.GlyphSpacing
+import io.github.gap19.demic.core.model.GraphicKind
+import io.github.gap19.demic.core.model.GraphicRegion
 import io.github.gap19.demic.core.model.InlineSpan
 import io.github.gap19.demic.core.model.NormalizedRect
+import io.github.gap19.demic.core.model.ResolvedDocumentProfile
 import kotlin.math.abs
 
 sealed class DraftBlock {
@@ -27,6 +30,17 @@ sealed class DraftBlock {
         val colLeft: Float = 0f
     ) : DraftBlock()
 
+    data class BlockQuote(
+        override val sourcePage: Int,
+        val spans: List<InlineSpan>
+    ) : DraftBlock()
+
+    data class Footnote(
+        override val sourcePage: Int,
+        val marker: String?,
+        val spans: List<InlineSpan>
+    ) : DraftBlock()
+
     data class DisplayEquation(
         override val sourcePage: Int,
         val cropRect: NormalizedRect,
@@ -46,12 +60,31 @@ class ParagraphAndMathReconstructor {
         visuals: List<DetectedVisualElement>,
         bodyFontSize: Float,
         language: String,
-        inReferencesInitially: Boolean
+        inReferencesInitially: Boolean,
+        profile: ResolvedDocumentProfile = ResolvedDocumentProfile.ARTICLE,
+        pageGraphics: List<GraphicRegion> = emptyList(),
+        docTypicalLeadingPt: Float = 0f
     ): Pair<List<DraftBlock>, Boolean> {
         val lines = layout.orderedLines
         val consumedByVisual = visuals.flatMap { it.consumedLineIndices }.toSet()
         val visualsByAnchor = visuals.groupBy { it.anchorLineIndex }
         val emittedVisuals = mutableSetOf<Int>()
+
+        val isDissertationMode = profile == ResolvedDocumentProfile.DISSERTATION
+        val effectiveLeading = if (isDissertationMode) {
+            estimatePageLineLeading(lines, bodyFontSize, consumedByVisual)
+                ?: docTypicalLeadingPt.takeIf { it > 0f }
+                ?: (bodyFontSize * 1.35f)
+        } else {
+            bodyFontSize * 1.22f
+        }
+        val isRaggedRightPage = isDissertationMode && detectRaggedRightAlignment(lines, consumedByVisual)
+        val isTocOrListPage = isDissertationMode && detectTocOrListPage(lines, consumedByVisual)
+        val footnoteLineIndices = if (isDissertationMode && !isTocOrListPage && !inReferencesInitially) {
+            detectFootnoteZone(lines, layout, pageGraphics, bodyFontSize, consumedByVisual)
+        } else {
+            emptySet()
+        }
 
         val blocks = mutableListOf<DraftBlock>()
         val paraBuffer = mutableListOf<TextLineSegment>()
@@ -60,7 +93,11 @@ class ParagraphAndMathReconstructor {
 
         fun flushParagraph() {
             if (paraBuffer.isEmpty()) return
-            val mergedSpans = buildMergedSpans(paraBuffer, language)
+            val mergedSpans = buildMergedSpans(
+                lines = paraBuffer,
+                language = language,
+                compactLeaderDots = isTocOrListPage
+            )
             val plain = spansToPlainText(mergedSpans).trim()
             if (plain.isNotEmpty()) {
                 val first = paraBuffer.first()
@@ -69,7 +106,7 @@ class ParagraphAndMathReconstructor {
                         sourcePage = layout.pageIndex,
                         spans = mergedSpans,
                         isAbstract = nextParaIsAbstract,
-                        isReferenceItem = inReferences && !nextParaIsAbstract,
+                        isReferenceItem = inReferences && !nextParaIsAbstract && !isTocOrListPage,
                         lineRects = paraBuffer.map { it.normalizedRect(layout.widthPt, layout.heightPt) },
                         x0 = first.x0,
                         y0 = first.y0,
@@ -98,6 +135,11 @@ class ParagraphAndMathReconstructor {
                 continue
             }
 
+            if (i in footnoteLineIndices) {
+                i++
+                continue
+            }
+
             val line = lines[i]
             val trimmed = line.text.trim()
             if (trimmed.isEmpty()) {
@@ -105,15 +147,15 @@ class ParagraphAndMathReconstructor {
                 continue
             }
 
-            // 1. Check Display Equation block (only outside references section)
-            if (!inReferences && isDisplayEquationLine(line, lines, i, bodyFontSize, consumedByVisual)) {
+            // 1. Check Display Equation block (only outside references and ToC pages)
+            if (!inReferences && !isTocOrListPage && isDisplayEquationLine(line, lines, i, bodyFontSize, consumedByVisual)) {
                 flushParagraph()
                 val eqLines = mutableListOf(line)
                 var j = i + 1
-                while (j < lines.size && j !in consumedByVisual && eqLines.size < 4) {
+                while (j < lines.size && j !in consumedByVisual && j !in footnoteLineIndices && eqLines.size < 4) {
                     val next = lines[j]
                     val sameCol = next.columnIndex == line.columnIndex
-                    val closeY = (next.y0 - eqLines.last().y1) <= bodyFontSize * 1.15f
+                    val closeY = (next.y0 - eqLines.last().y1) <= maxOf(bodyFontSize * 1.15f, effectiveLeading * 0.95f)
                     if (sameCol && closeY && isDisplayEquationContinuation(next, bodyFontSize)) {
                         eqLines.add(next)
                         j++
@@ -134,15 +176,27 @@ class ParagraphAndMathReconstructor {
             }
 
             // 2. Check Section Heading
-            val headingLevel = detectHeadingLevel(line, lines, i, bodyFontSize, inReferences)
+            val headingLevel = detectHeadingLevel(
+                line = line,
+                lines = lines,
+                index = i,
+                bodyFont = bodyFontSize,
+                inReferences = inReferences,
+                isDissertationMode = isDissertationMode,
+                isTocOrListPage = isTocOrListPage
+            )
             if (headingLevel != null) {
                 flushParagraph()
-                val headingText = collectHeadingText(lines, i, bodyFontSize, consumedByVisual)
-                val isRefHeading = isReferencesHeading(headingText.first)
+                val excluded = if (footnoteLineIndices.isEmpty()) consumedByVisual else (consumedByVisual + footnoteLineIndices)
+                val headingText = collectHeadingText(lines, i, bodyFontSize, excluded, isTocOrListPage)
+                val isRefHeading = !isTocOrListPage && isReferencesHeading(headingText.first)
                 if (isRefHeading) {
                     inReferences = true
+                } else if (inReferences && !isTocOrListPage) {
+                    // Exiting references into an appendix, annex, glossary, or subsequent dissertation chapter
+                    inReferences = false
                 }
-                nextParaIsAbstract = isAbstractHeading(headingText.first)
+                nextParaIsAbstract = !isTocOrListPage && isAbstractHeading(headingText.first)
                 blocks.add(
                     DraftBlock.Heading(
                         sourcePage = layout.pageIndex,
@@ -155,8 +209,34 @@ class ParagraphAndMathReconstructor {
                 continue
             }
 
-            // 3. Regular text line: decide whether it continues current paragraph or starts a new one
-            if (paraBuffer.isNotEmpty() && shouldStartNewParagraph(paraBuffer.last(), line, bodyFontSize, inReferences)) {
+            // 3. Check Academic Blockquote (ABNT 4 cm direct quotation or multi-line indented quote in dissertations/preprints)
+            if (isDissertationMode && !inReferences && !isTocOrListPage) {
+                val quoteEnd = collectBlockQuoteEndIndex(lines, i, bodyFontSize, effectiveLeading, consumedByVisual, footnoteLineIndices)
+                if (quoteEnd > i) {
+                    flushParagraph()
+                    val quoteLines = (i until quoteEnd).map { lines[it] }
+                    val quoteSpans = buildMergedSpans(quoteLines, language)
+                    if (spansToPlainText(quoteSpans).isNotBlank()) {
+                        blocks.add(DraftBlock.BlockQuote(layout.pageIndex, quoteSpans))
+                    }
+                    i = quoteEnd
+                    continue
+                }
+            }
+
+            // 4. Regular text line: decide whether it continues current paragraph or starts a new one
+            if (paraBuffer.isNotEmpty() &&
+                shouldStartNewParagraph(
+                    prev = paraBuffer.last(),
+                    cur = line,
+                    bodyFont = bodyFontSize,
+                    effectiveLeading = effectiveLeading,
+                    inReferences = inReferences,
+                    isDissertationMode = isDissertationMode,
+                    isRaggedRightPage = isRaggedRightPage,
+                    isTocOrListPage = isTocOrListPage
+                )
+            ) {
                 flushParagraph()
             }
             paraBuffer.add(line)
@@ -174,6 +254,11 @@ class ParagraphAndMathReconstructor {
             }
         }
 
+        // Emit footnotes collected at the bottom of the page
+        if (footnoteLineIndices.isNotEmpty()) {
+            blocks.addAll(reconstructFootnotes(layout.pageIndex, lines, footnoteLineIndices, bodyFontSize, language))
+        }
+
         return blocks to inReferences
     }
 
@@ -181,10 +266,20 @@ class ParagraphAndMathReconstructor {
         prev: TextLineSegment,
         cur: TextLineSegment,
         bodyFont: Float,
-        inReferences: Boolean
+        effectiveLeading: Float,
+        inReferences: Boolean,
+        isDissertationMode: Boolean,
+        isRaggedRightPage: Boolean,
+        isTocOrListPage: Boolean
     ): Boolean {
+        if (isTocOrListPage) {
+            val prevTrim = prev.text.trim()
+            // Each ToC line ending with a page number finishes its entry; wrapped titles without page numbers continue
+            val prevEndsWithPage = TOC_TRAILING_PAGE_REGEX.containsMatchIn(prevTrim)
+            return prevEndsWithPage || (cur.baselineY - prev.baselineY) > effectiveLeading * 1.25f
+        }
+
         if (cur.columnIndex != prev.columnIndex) {
-            // Across column break inside same page: only split if previous ended cleanly with sentence punctuation
             val prevText = prev.text.trim()
             if (inReferences) {
                 return REFERENCE_START_REGEX.containsMatchIn(cur.text.trim())
@@ -193,7 +288,7 @@ class ParagraphAndMathReconstructor {
             val curStartsLower = cur.text.trim().firstOrNull()?.isLowerCase() == true
             if (prevEndedHyphen || curStartsLower) return false
             val curIndented = (cur.x0 - cur.columnLeftX) > bodyFont * 0.75f
-            return curIndented || (prevText.endsWith(".") && cur.text.trim().firstOrNull()?.isUpperCase() == true && (cur.x0 - cur.columnLeftX) > bodyFont * 0.4f)
+            return curIndented || (endsWithTrueSentencePunctuation(prevText) && cur.text.trim().firstOrNull()?.isUpperCase() == true && (cur.x0 - cur.columnLeftX) > bodyFont * 0.4f)
         }
 
         val prevText = prev.text.trim()
@@ -201,7 +296,15 @@ class ParagraphAndMathReconstructor {
 
         val baselineGap = cur.baselineY - prev.baselineY
         val prevEndedHyphen = prevText.endsWith("-") && !prevText.endsWith("--")
-        val paragraphGapThreshold = if (prevEndedHyphen) bodyFont * 2.1f else bodyFont * 1.65f
+        val paragraphGapThreshold = if (isDissertationMode) {
+            if (prevEndedHyphen) {
+                maxOf(effectiveLeading * 1.62f, bodyFont * 2.10f)
+            } else {
+                maxOf(effectiveLeading * 1.30f, bodyFont * 1.48f)
+            }
+        } else {
+            if (prevEndedHyphen) bodyFont * 2.1f else bodyFont * 1.65f
+        }
         if (baselineGap > paragraphGapThreshold) return true
 
         if (prevEndedHyphen && curText.firstOrNull()?.isLowerCase() == true) {
@@ -210,10 +313,14 @@ class ParagraphAndMathReconstructor {
 
         if (inReferences) {
             if (REFERENCE_START_REGEX.containsMatchIn(curText)) return true
-            // Hanging indent detection in alphabetical ABNT/SBC/APA bibliographies
             val hangingOutdent = prev.x0 - cur.x0
             if (hangingOutdent > bodyFont * 0.55f) return true
-            if (baselineGap > bodyFont * 1.48f) return true
+            val refGapThreshold = if (isDissertationMode) {
+                maxOf(effectiveLeading * 1.24f, bodyFont * 1.48f)
+            } else {
+                bodyFont * 1.48f
+            }
+            if (baselineGap > refGapThreshold) return true
             return false
         }
 
@@ -230,12 +337,231 @@ class ParagraphAndMathReconstructor {
         // Previous line stopped well short of right column edge and ended with terminal punctuation
         val colWidth = (prev.columnRightX - prev.columnLeftX).coerceAtLeast(1f)
         val prevFillRatio = (prev.x1 - prev.columnLeftX) / colWidth
-        val endsTerminal = prevText.endsWith(".") || prevText.endsWith("?") || prevText.endsWith("!") || prevText.endsWith(":")
-        if (endsTerminal && prevFillRatio < 0.76f && curText.firstOrNull()?.isUpperCase() == true) {
+        val fillCutoff = if (isRaggedRightPage) 0.64f else 0.76f
+        if (endsWithTrueSentencePunctuation(prevText) && prevFillRatio < fillCutoff && curText.firstOrNull()?.isUpperCase() == true) {
             return true
         }
 
         return false
+    }
+
+    private fun estimatePageLineLeading(
+        lines: List<TextLineSegment>,
+        bodyFont: Float,
+        consumed: Set<Int>
+    ): Float? {
+        if (lines.size < 5) return null
+        val steps = ArrayList<Float>(lines.size)
+        for (i in 1 until lines.size) {
+            if (i in consumed || (i - 1) in consumed) continue
+            val prev = lines[i - 1]
+            val cur = lines[i]
+            if (prev.columnIndex != cur.columnIndex) continue
+            if (prev.medianFontSize !in (bodyFont * 0.84f)..(bodyFont * 1.20f)) continue
+            if (cur.medianFontSize !in (bodyFont * 0.84f)..(bodyFont * 1.20f)) continue
+            val dy = cur.baselineY - prev.baselineY
+            if (dy in (bodyFont * 0.94f)..(bodyFont * 2.75f)) {
+                steps.add(dy)
+            }
+        }
+        if (steps.size < 4) return null
+        steps.sort()
+        return steps[((steps.size - 1) * 0.38f).toInt()]
+    }
+
+    private fun detectRaggedRightAlignment(lines: List<TextLineSegment>, consumed: Set<Int>): Boolean {
+        val bodyLines = lines.filterIndexed { idx, l ->
+            idx !in consumed && l.text.length >= 32 && (l.columnRightX - l.columnLeftX) > 120f
+        }
+        if (bodyLines.size < 8) return false
+        val nearRightEdge = bodyLines.count { l ->
+            val colW = (l.columnRightX - l.columnLeftX).coerceAtLeast(1f)
+            (l.x1 - l.columnLeftX) / colW >= 0.93f
+        }
+        return nearRightEdge.toFloat() / bodyLines.size < 0.35f
+    }
+
+    private fun detectTocOrListPage(lines: List<TextLineSegment>, consumed: Set<Int>): Boolean {
+        var leaderCount = 0
+        var dotlessEntryCount = 0
+        var activeLineCount = 0
+        for (i in lines.indices) {
+            if (i in consumed) continue
+            val line = lines[i]
+            val t = line.text.trim()
+            if (t.isEmpty()) continue
+            activeLineCount++
+            if (i < 6 && TOC_PAGE_TITLE_REGEX.matches(t.lowercase().trimEnd('.', ':'))) {
+                return true
+            }
+            if (DocumentLayoutClassifier.TOC_LEADER_REGEX.containsMatchIn(t)) {
+                leaderCount++
+                if (leaderCount >= 3) return true
+            } else if (DOTLESS_TOC_ENTRY_REGEX.containsMatchIn(t) ||
+                (line.x1 >= line.columnRightX - 18f &&
+                    DOTLESS_TOC_RIGHT_ALIGNED_REGEX.containsMatchIn(t) &&
+                    line.glyphs.any { it.unicode == " " || it.x > 0f } &&
+                    hasWideTrailingGapBeforePageNumber(line))
+            ) {
+                dotlessEntryCount++
+            }
+        }
+        return activeLineCount >= 5 && dotlessEntryCount >= 5 && dotlessEntryCount * 100 >= activeLineCount * 45
+    }
+
+    private fun hasWideTrailingGapBeforePageNumber(line: TextLineSegment): Boolean {
+        val glyphs = line.glyphs
+        if (glyphs.size < 4) return false
+        var idx = glyphs.lastIndex
+        while (idx >= 0 && glyphs[idx].unicode.isBlank()) idx--
+        val pageNumEnd = idx
+        while (idx >= 0 && glyphs[idx].unicode.all { it.isDigit() || it in "ivxlcdmIVXLCDM" }) idx--
+        if (idx < 0 || idx == pageNumEnd) return false
+        while (idx >= 0 && glyphs[idx].unicode.isBlank()) idx--
+        if (idx < 0) return false
+        val gap = glyphs[idx + 1].x - glyphs[idx].xEnd
+        return gap >= maxOf(14f, line.medianFontSize * 1.4f)
+    }
+
+    private fun detectFootnoteZone(
+        lines: List<TextLineSegment>,
+        layout: PageColumnLayout,
+        graphics: List<GraphicRegion>,
+        bodyFont: Float,
+        consumed: Set<Int>
+    ): Set<Int> {
+        if (lines.isEmpty()) return emptySet()
+
+        // 1. Short horizontal footnote separator rule in the lower half of the page
+        val separatorRule = graphics.filter { g ->
+            g.kind == GraphicKind.HORIZONTAL_RULE &&
+                g.y0 >= layout.heightPt * 0.45f &&
+                g.y0 <= layout.heightPt * 0.92f &&
+                g.width >= layout.widthPt * 0.08f &&
+                g.width <= layout.widthPt * 0.58f &&
+                g.x0 <= layout.widthPt * 0.30f
+        }.minByOrNull { it.y0 }
+
+        if (separatorRule != null) {
+            val candidateIndices = lines.indices.filter { idx ->
+                idx !in consumed &&
+                    lines[idx].y0 >= separatorRule.y0 - 2.5f &&
+                    lines[idx].medianFontSize <= bodyFont * 0.94f
+            }
+            if (candidateIndices.isNotEmpty() && lines.indices.any { it !in consumed && lines[it].y1 < separatorRule.y0 }) {
+                return candidateIndices.toSet()
+            }
+        }
+
+        // 2. Rule-less bottom footnote block: smaller font in lower 28% starting with a footnote number
+        val activeIndices = lines.indices.filter { it !in consumed }
+        if (activeIndices.size < 4) return emptySet()
+        var topFnPos = -1
+        for (pos in activeIndices.lastIndex downTo 1) {
+            val idx = activeIndices[pos]
+            val l = lines[idx]
+            if (l.y0 < layout.heightPt * 0.72f || l.medianFontSize > bodyFont * 0.86f) {
+                break
+            }
+            topFnPos = pos
+        }
+        if (topFnPos in 1..activeIndices.lastIndex) {
+            var startPos = topFnPos
+            while (startPos <= activeIndices.lastIndex && !startsFootnoteItem(lines[activeIndices[startPos]])) {
+                startPos++
+            }
+            if (startPos <= activeIndices.lastIndex) {
+                val firstFnLine = lines[activeIndices[startPos]]
+                val prevBodyLine = lines[activeIndices[startPos - 1]]
+                if (firstFnLine.y0 - prevBodyLine.y1 >= bodyFont * 0.65f) {
+                    return (startPos..activeIndices.lastIndex).map { activeIndices[it] }.toSet()
+                }
+            }
+        }
+
+        return emptySet()
+    }
+
+    private fun startsFootnoteItem(line: TextLineSegment): Boolean {
+        val t = line.text.trim()
+        if (FOOTNOTE_ITEM_START_REGEX.containsMatchIn(t)) return true
+        val firstGlyph = line.glyphs.firstOrNull { it.unicode.isNotBlank() } ?: return false
+        return firstGlyph.unicode.all { it.isDigit() } &&
+            firstGlyph.fontSizePt < line.medianFontSize * 0.86f &&
+            firstGlyph.baselineY < line.baselineY - line.medianFontSize * 0.10f
+    }
+
+    private fun reconstructFootnotes(
+        pageIndex: Int,
+        lines: List<TextLineSegment>,
+        footnoteIndices: Set<Int>,
+        bodyFont: Float,
+        language: String
+    ): List<DraftBlock.Footnote> {
+        val ordered = footnoteIndices.sorted().map { lines[it] }
+        if (ordered.isEmpty()) return emptyList()
+
+        val groups = mutableListOf<MutableList<TextLineSegment>>()
+        for (line in ordered) {
+            if (groups.isEmpty() || startsFootnoteItem(line) || (line.baselineY - groups.last().last().baselineY) > bodyFont * 1.65f) {
+                groups.add(mutableListOf(line))
+            } else {
+                groups.last().add(line)
+            }
+        }
+
+        return groups.mapNotNull { grp ->
+            val spans = buildMergedSpans(grp, language)
+            val plain = spansToPlainText(spans).trim()
+            if (plain.isEmpty()) return@mapNotNull null
+            val marker = FOOTNOTE_MARKER_EXTRACT_REGEX.find(plain)?.groupValues?.get(1)
+            DraftBlock.Footnote(sourcePage = pageIndex, marker = marker, spans = spans)
+        }
+    }
+
+    private fun collectBlockQuoteEndIndex(
+        lines: List<TextLineSegment>,
+        startIndex: Int,
+        bodyFont: Float,
+        effectiveLeading: Float,
+        consumed: Set<Int>,
+        footnotes: Set<Int>
+    ): Int {
+        val first = lines[startIndex]
+        val colWidth = (first.columnRightX - first.columnLeftX).coerceAtLeast(1f)
+        val firstIndent = first.x0 - first.columnLeftX
+        if (firstIndent < bodyFont * 1.65f || firstIndent > colWidth * 0.58f) return startIndex
+        if (BULLET_START_REGEX.containsMatchIn(first.text.trim())) return startIndex
+
+        // Deep ABNT direct quote (4 cm ~= 113pt, smaller single-spaced font) vs moderate LaTeX/Word quote margin
+        val isDeepAbntQuote = firstIndent >= maxOf(bodyFont * 3.6f, 44f) &&
+            (first.medianFontSize <= bodyFont * 0.94f || (first.x1 - first.columnLeftX) >= colWidth * 0.72f)
+
+        var end = startIndex + 1
+        while (end < lines.size && end !in consumed && end !in footnotes) {
+            val prev = lines[end - 1]
+            val cur = lines[end]
+            if (cur.columnIndex != first.columnIndex) break
+            val curIndent = cur.x0 - cur.columnLeftX
+            val gap = cur.baselineY - prev.baselineY
+            if (gap > maxOf(effectiveLeading * 1.38f, bodyFont * 1.85f)) break
+            if (curIndent < bodyFont * 1.45f) break
+            if (!isDeepAbntQuote && abs(cur.x0 - first.x0) > bodyFont * 1.2f) break
+            if (detectHeadingLevel(cur, lines, end, bodyFont, inReferences = false, isDissertationMode = true, isTocOrListPage = false) != null) break
+            end++
+        }
+
+        val lineCount = end - startIndex
+        if (lineCount < 2) return startIndex
+        val maxX0Drift = (startIndex until end).maxOf { abs(lines[it].x0 - first.x0) }
+        val reachesRightMargin = (startIndex until end).any { (lines[it].columnRightX - lines[it].x1) <= colWidth * 0.16f }
+        // Reject ragged centered headings/epigraphs while keeping flush-right ABNT quotes and strictly left-aligned quotes
+        if (!reachesRightMargin && maxX0Drift > 4.5f) return startIndex
+        return when {
+            abs(lines[startIndex + 1].x0 - first.x0) <= bodyFont * 1.25f -> end
+            isDeepAbntQuote -> end
+            else -> startIndex
+        }
     }
 
     private fun detectHeadingLevel(
@@ -243,40 +569,58 @@ class ParagraphAndMathReconstructor {
         lines: List<TextLineSegment>,
         index: Int,
         bodyFont: Float,
-        inReferences: Boolean
+        inReferences: Boolean,
+        isDissertationMode: Boolean = false,
+        isTocOrListPage: Boolean = false
     ): Int? {
         val text = line.text.trim()
-        if (text.length < 3 || text.length > 135) return null
+        if (text.length < 3 || text.length > 145) return null
         if (text.endsWith(",") || text.endsWith(";")) return null
-        if (inReferences && !isAppendixOrPostRefHeading(text)) return null
+
+        // Dotted leader lines inside a Table of Contents are entries, not section headings
+        if (DocumentLayoutClassifier.TOC_LEADER_REGEX.containsMatchIn(text)) return null
+        if (isTocOrListPage && index > 0 && TOC_TRAILING_PAGE_REGEX.containsMatchIn(text)) return null
+
+        if (inReferences && !isPostReferenceSectionHeading(text, line, bodyFont, isDissertationMode)) return null
 
         val low = text.lowercase().trimEnd('.', ':')
 
-        if (isReferencesHeading(text)) {
+        if (!isTocOrListPage && isReferencesHeading(text)) {
             if (line.boldRatio >= 0.2f || line.medianFontSize >= bodyFont * 0.88f || text == text.uppercase()) {
                 return 1
             }
         }
 
-        if (isAbstractHeading(text) || low in KNOWN_TOP_HEADINGS) {
+        if (isAbstractHeading(text) || low in KNOWN_TOP_HEADINGS || (isDissertationMode && low in DISSERTATION_TOP_HEADINGS)) {
             if (line.boldRatio >= 0.35f || line.medianFontSize >= bodyFont * 1.00f || text == text.uppercase()) {
+                return 1
+            }
+        }
+
+        // Explicit Chapter / Part / Appendix / Annex headings ("CAPÍTULO 1 - INTRODUÇÃO", "Chapter 2: Background", "APÊNDICE A")
+        if (isDissertationMode && EXPLICIT_CHAPTER_HEADING_REGEX.containsMatchIn(text)) {
+            if (line.boldRatio >= 0.30f || line.medianFontSize >= bodyFont * 1.02f || text == text.uppercase()) {
                 return 1
             }
         }
 
         // Numbered academic headings: "1. Introduction", "2.1 Related Work", "2.1.3 Metrics", "III. EVALUATION"
         val numberedMatch = NUMBERED_HEADING_REGEX.find(text)
-        if (numberedMatch != null) {
+        if (numberedMatch != null && !isTocOrListPage) {
             val numberPart = numberedMatch.groupValues[1].trimEnd('.')
             val titlePart = numberedMatch.groupValues[2].trim()
-            if (titlePart.length in 2..110 && !titlePart.startsWith("http") && (line.boldRatio >= 0.35f || line.medianFontSize >= bodyFont * 1.04f || titlePart == titlePart.uppercase())) {
+            if (titlePart.length in 2..120 &&
+                !titlePart.startsWith("http") &&
+                !TOC_TRAILING_PAGE_ONLY_REGEX.matches(titlePart) &&
+                (line.boldRatio >= 0.35f || line.medianFontSize >= bodyFont * 1.04f || titlePart == titlePart.uppercase())
+            ) {
                 val depth = numberPart.split('.').size.coerceIn(1, 3)
                 return depth
             }
         }
 
         // Unnumbered clearly larger/bold standalone heading separated vertically
-        if (line.medianFontSize >= bodyFont * 1.24f && line.boldRatio >= 0.5f && text.length <= 95 && !text.endsWith(".")) {
+        if (line.medianFontSize >= bodyFont * 1.24f && line.boldRatio >= 0.5f && text.length <= 105 && !text.endsWith(".")) {
             val prevGapOk = index == 0 || lines[index - 1].columnIndex != line.columnIndex || (line.y0 - lines[index - 1].y1) >= bodyFont * 0.45f
             if (prevGapOk) return 1
         }
@@ -288,10 +632,14 @@ class ParagraphAndMathReconstructor {
         lines: List<TextLineSegment>,
         startIndex: Int,
         bodyFont: Float,
-        consumed: Set<Int>
+        consumed: Set<Int>,
+        isTocOrListPage: Boolean = false
     ): Pair<String, Int> {
         val start = lines[startIndex]
         val parts = mutableListOf(start.text.trim())
+        if (isTocOrListPage) {
+            return parts.first().replace(Regex("\\s+"), " ") to (startIndex + 1)
+        }
         var idx = startIndex + 1
         while (idx < lines.size && idx !in consumed && parts.size < 3) {
             val cur = lines[idx]
@@ -299,8 +647,14 @@ class ParagraphAndMathReconstructor {
             if (cur.columnIndex != start.columnIndex) break
             val gap = cur.y0 - prev.y1
             val sameStyle = abs(cur.medianFontSize - start.medianFontSize) <= 1.0f && abs(cur.boldRatio - start.boldRatio) <= 0.35f
-            if (gap <= bodyFont * 0.7f && sameStyle && cur.text.trim().length <= 80 && !NUMBERED_HEADING_REGEX.containsMatchIn(cur.text.trim())) {
-                parts.add(cur.text.trim())
+            val curTrim = cur.text.trim()
+            if (gap <= bodyFont * 0.85f &&
+                sameStyle &&
+                curTrim.length <= 85 &&
+                !NUMBERED_HEADING_REGEX.containsMatchIn(curTrim) &&
+                !DocumentLayoutClassifier.TOC_LEADER_REGEX.containsMatchIn(curTrim)
+            ) {
+                parts.add(curTrim)
                 idx++
             } else {
                 break
@@ -349,7 +703,11 @@ class ParagraphAndMathReconstructor {
             line.medianFontSize <= bodyFont * 1.35f
     }
 
-    private fun buildMergedSpans(lines: List<TextLineSegment>, language: String): List<InlineSpan> {
+    private fun buildMergedSpans(
+        lines: List<TextLineSegment>,
+        language: String,
+        compactLeaderDots: Boolean = false
+    ): List<InlineSpan> {
         val rawSpans = mutableListOf<InlineSpan>()
 
         for (lineIdx in lines.indices) {
@@ -365,11 +723,14 @@ class ParagraphAndMathReconstructor {
                     LineJoinMode.DEHYPHENATE -> {
                         rawSpans[rawSpans.lastIndex] = replaceSpanText(
                             rawSpans.last(),
-                            prevText.dropLast(1)
+                            prevText.trimEnd().dropLast(1)
                         )
                     }
                     LineJoinMode.KEEP_HYPHEN_NO_SPACE -> {
-                        // Keep trailing hyphen and attach directly with no space
+                        rawSpans[rawSpans.lastIndex] = replaceSpanText(
+                            rawSpans.last(),
+                            prevText.trimEnd()
+                        )
                     }
                     LineJoinMode.SPACE -> {
                         if (!prevText.endsWith(" ") && !curFirstText.startsWith(" ")) {
@@ -381,7 +742,29 @@ class ParagraphAndMathReconstructor {
             rawSpans.addAll(lineSpans)
         }
 
-        return coalesceSpans(rawSpans)
+        return normalizeMergedSpansWhitespace(coalesceSpans(rawSpans), compactLeaderDots)
+    }
+
+    private fun normalizeMergedSpansWhitespace(
+        spans: List<InlineSpan>,
+        compactLeaderDots: Boolean
+    ): List<InlineSpan> {
+        if (spans.isEmpty()) return spans
+        val out = ArrayList<InlineSpan>(spans.size)
+        var prevEndedSpace = false
+        for (span in spans) {
+            var txt = MULTI_SPACE_REGEX.replace(spanText(span), " ")
+            if (compactLeaderDots) {
+                txt = LEADER_DOTS_RUN_REGEX.replace(txt, " · ")
+            }
+            if (prevEndedSpace && txt.startsWith(" ")) {
+                txt = txt.removePrefix(" ")
+            }
+            if (txt.isEmpty()) continue
+            prevEndedSpace = txt.endsWith(" ")
+            out.add(if (txt == spanText(span)) span else replaceSpanText(span, txt))
+        }
+        return coalesceSpans(out)
     }
 
     private enum class LineJoinMode {
@@ -487,6 +870,7 @@ class ParagraphAndMathReconstructor {
     private fun spansToPlainText(spans: List<InlineSpan>): String = spans.joinToString("") { spanText(it) }
 
     private fun isReferencesHeading(text: String): Boolean {
+        if (DocumentLayoutClassifier.TOC_LEADER_REGEX.containsMatchIn(text)) return false
         val low = text.lowercase().replace(Regex("^[0-9ivx.]+\\s*"), "").trimEnd('.', ':').trim()
         return low == "references" ||
             low == "referências" ||
@@ -494,24 +878,79 @@ class ParagraphAndMathReconstructor {
             low == "referências bibliográficas" ||
             low == "referencias bibliograficas" ||
             low == "bibliografia" ||
+            low == "bibliografía" ||
             low == "bibliography"
     }
 
     private fun isAbstractHeading(text: String): Boolean {
         val low = text.lowercase().trimEnd('.', ':').trim()
-        return low == "abstract" || low == "resumo"
+        return low == "abstract" || low == "resumo" || low == "resumen"
     }
 
-    private fun isAppendixOrPostRefHeading(text: String): Boolean {
-        val low = text.lowercase()
-        return low.startsWith("appendix") || low.startsWith("apêndice") || low.startsWith("apendice") || low.startsWith("anexo")
+    private fun isPostReferenceSectionHeading(
+        text: String,
+        line: TextLineSegment,
+        bodyFont: Float,
+        isDissertationMode: Boolean
+    ): Boolean {
+        val low = text.lowercase().trim()
+        if (low.startsWith("appendix") ||
+            low.startsWith("appendices") ||
+            low.startsWith("apêndice") ||
+            low.startsWith("apendice") ||
+            low.startsWith("anexo") ||
+            low.startsWith("glossário") ||
+            low.startsWith("glossario") ||
+            low.startsWith("glosario") ||
+            low.startsWith("índice remissivo")
+        ) {
+            return true
+        }
+        // Multi-article dissertations ("teses em formato de artigos") have local references per chapter
+        if (isDissertationMode && (line.boldRatio >= 0.45f || line.medianFontSize >= bodyFont * 1.15f)) {
+            if (EXPLICIT_CHAPTER_HEADING_REGEX.containsMatchIn(text)) return true
+            val topChapter = MAJOR_CHAPTER_HEADING_REGEX.find(text)
+            if (topChapter != null) return true
+        }
+        return false
     }
 
     companion object {
-        private val NUMBERED_HEADING_REGEX = Regex("^((?:\\d+(?:\\.\\d+){0,2}|[IVX]{1,4})\\.?)\\s+([A-Z\u00c0-\u00dd].+)$")
+        private val NUMBERED_HEADING_REGEX = Regex("^((?:\\d+(?:\\.\\d+){0,3}|[IVX]{1,4})\\.?)\\s+([A-Z\u00c0-\u00dd].+)$")
+        private val MAJOR_CHAPTER_HEADING_REGEX = Regex("^(\\d{1,2}\\.?)\\s+([A-Z\u00c0-\u00dd][A-Za-z\u00c0-\u00ff ]{3,90})$")
+        private val EXPLICIT_CHAPTER_HEADING_REGEX = Regex(
+            "^(?:cap[íi]tulo|chapter|parte|part|ap[êe]ndice|appendix|anexo)\\s+(?:\\d{1,2}|[IVXLCDM]{1,5}|[A-Z]|primeiro|segundo|terceiro|quarto|quinto)\\b",
+            RegexOption.IGNORE_CASE
+        )
         private val EQ_NUMBER_TAIL_REGEX = Regex("\\((\\d+(?:\\.\\d+)?)\\)\\s*$")
         private val REFERENCE_START_REGEX = Regex("^(?:\\[\\d{1,3}\\]|\\d{1,3}\\.\\s+[A-Z\u00c0-\u00dd])")
-        private val BULLET_START_REGEX = Regex("^(?:[\u2022\u25aa\u25cf\u25e6]|\\([a-z0-9]\\)|[a-z]\\)\\s+)")
+        private val BULLET_START_REGEX = Regex("^(?:[\u2022\u25aa\u25cf\u25e6\\u2013]|\\([a-z0-9]\\)|[a-z]\\)\\s+)")
+        private val FOOTNOTE_ITEM_START_REGEX = Regex("^(\\d{1,3})\\s+[A-Z\u00c0-\u00dda-z\u00e0-\u00ff“\"'(]")
+        private val FOOTNOTE_MARKER_EXTRACT_REGEX = Regex("^(\\d{1,3})\\b")
+        private val MULTI_SPACE_REGEX = Regex(" {2,}")
+        private val LEADER_DOTS_RUN_REGEX = Regex("\\s*(?:\\.{3,}|(?:\\.\\s){3,})\\s*")
+        private val TOC_TRAILING_PAGE_REGEX = Regex("(?:\\s+|\\.|·)(?:\\d{1,4}|[ivxlcdmIVXLCDM]{1,7})\\s*$")
+        private val TOC_TRAILING_PAGE_ONLY_REGEX = Regex("^(?:\\d{1,4}|[ivxlcdmIVXLCDM]{1,7})$")
+        private val DOTLESS_TOC_ENTRY_REGEX = Regex(
+            "^(?:(?:\\d+(?:\\.\\d+){0,3}|[IVX]{1,4}|cap[íi]tulo\\s+\\d+)\\.?\\s+)?[A-Z\u00c0-\u00dd][^\\n]{3,95}\\s{2,}(?:\\d{1,4}|[ivxlcdm]{1,6})$",
+            RegexOption.IGNORE_CASE
+        )
+        private val DOTLESS_TOC_RIGHT_ALIGNED_REGEX = Regex(
+            "^(?:(?:\\d+(?:\\.\\d+){0,3}|[IVX]{1,4}|cap[íi]tulo\\s+\\d+)\\.?\\s+)?[A-Z\u00c0-\u00dd][^\\n]{2,95}\\s+(?:\\d{1,4}|[ivxlcdm]{1,6})$",
+            RegexOption.IGNORE_CASE
+        )
+        private val SINGLE_INITIAL_TAIL_REGEX = Regex("(?:^|\\s)[A-Z\u00c0-\u00dd]\\.$")
+
+        private val TOC_PAGE_TITLE_REGEX = Regex(
+            "^(?:sum[áa]rio|table of contents|contents|[íi]ndice|lista de (?:figuras|tabelas|quadros|ilustra[çc][õo]es|abreviaturas(?: e siglas)?|siglas|s[íi]mbolos))$"
+        )
+
+        private val NON_TERMINAL_ABBREV_SUFFIXES = listOf(
+            "et al.", "prof.", "profa.", "dr.", "dra.", "sr.", "sra.", "me.", "ma.",
+            "fig.", "figs.", "tab.", "eq.", "cap.", "art.", "arts.", "inc.", "par.",
+            "p.", "pp.", "v.", "vol.", "vols.", "n.", "no.", "ed.", "org.", "orgs.",
+            "coord.", "cf.", "ex.", "e.g.", "i.e.", "vs.", "ca.", "aprox.", "ibid.", "op. cit."
+        )
 
         private val MATH_OPERATORS_SET = setOf(
             '=', '+', '<', '>', '\u2211', '\u222b', '\u2208', '\u2209', '\u2264', '\u2265',
@@ -520,12 +959,23 @@ class ParagraphAndMathReconstructor {
         )
 
         private val KNOWN_TOP_HEADINGS = setOf(
-            "abstract", "resumo", "introduction", "introdução", "introducao",
+            "abstract", "resumo", "resumen", "introduction", "introdução", "introducao", "introducción",
             "background", "related work", "trabalhos relacionados", "methodology",
-            "metodologia", "results", "resultados", "discussion", "discussão",
-            "conclusions", "conclusion", "conclusão", "conclusões", "considerações finais",
-            "acknowledgments", "acknowledgements", "agradecimentos",
-            "references", "referências", "referencias", "appendix", "apêndice"
+            "metodologia", "metodología", "results", "resultados", "discussion", "discussão", "discusión",
+            "conclusions", "conclusion", "conclusão", "conclusões", "conclusiones", "considerações finais",
+            "acknowledgments", "acknowledgements", "agradecimentos", "agradecimientos",
+            "references", "referências", "referencias", "appendix", "apêndice", "apéndice"
+        )
+
+        private val DISSERTATION_TOP_HEADINGS = setOf(
+            "sumário", "sumario", "lista de figuras", "lista de tabelas", "lista de quadros",
+            "lista de abreviaturas e siglas", "lista de siglas", "prefácio", "apresentação",
+            "fundamentação teórica", "fundamentacao teorica", "referencial teórico", "referencial teorico",
+            "revisão de literatura", "revisao de literatura", "revisão bibliográfica", "estado da arte",
+            "marco teórico", "marco conceptual", "estado del arte", "desenvolvimento", "desarrollo",
+            "materiais e métodos", "procedimentos metodológicos", "análise dos dados", "análise e discussão",
+            "considerações finais", "trabalhos futuros", "referências bibliográficas", "bibliografia",
+            "glossário", "anexos", "apêndices"
         )
 
         private val PT_ENCLITIC_PRONOUNS = setOf(
@@ -534,14 +984,31 @@ class ParagraphAndMathReconstructor {
 
         private val PRESERVED_HYPHEN_PREFIXES = setOf(
             "e", "ex", "pré", "pre", "pós", "pos", "pró", "sub", "auto", "anti",
-            "cross", "real", "open", "peer", "multi", "fine", "on", "off", "co", "non", "self", "meta", "inter"
+            "cross", "real", "open", "peer", "multi", "fine", "on", "off", "co", "non", "self", "meta", "inter",
+            "recém", "além", "aquém", "sem", "vice", "pós", "infra", "ultra", "contra"
         )
 
         private val PRESERVED_COMPOUNDS = setOf(
             "estado-da-arte", "decision-making", "real-time", "open-source",
             "fine-tuning", "on-device", "peer-reviewed", "cross-organizational",
-            "inter-organizational", "socio-technical", "long-term", "short-term"
+            "inter-organizational", "socio-technical", "long-term", "short-term",
+            "pós-graduação", "pos-graduacao", "matéria-prima", "palavra-chave", "palavras-chave"
         )
+
+        internal fun endsWithTrueSentencePunctuation(text: String): Boolean {
+            if (text.isEmpty()) return false
+            val trimmed = text.trimEnd('”', '"', '’', '\'', ')', ']')
+            if (trimmed.isEmpty()) return false
+            val last = trimmed.last()
+            if (last == '?' || last == '!' || last == ':') return true
+            if (last != '.') return false
+
+            val tailLower = trimmed.lowercase()
+            if (NON_TERMINAL_ABBREV_SUFFIXES.any { tailLower.endsWith(it) }) return false
+            // Single uppercase initial at end of line (e.g., "João A.")
+            if (SINGLE_INITIAL_TAIL_REGEX.containsMatchIn(trimmed)) return false
+            return true
+        }
 
         fun shouldKeepHyphenAcrossBreak(prevTail: String, nextHead: String, language: String): Boolean {
             val trimmedPrev = prevTail.trimEnd()
@@ -552,7 +1019,7 @@ class ParagraphAndMathReconstructor {
                 ?: return false
             val nextWord = Regex("^([a-zA-Z\u00c0-\u00ff]+)").find(trimmedNext)?.groupValues?.get(1)?.lowercase()
                 ?: return false
-            if (language == "pt-BR" && nextWord in PT_ENCLITIC_PRONOUNS) return true
+            if (language.startsWith("pt") && nextWord in PT_ENCLITIC_PRONOUNS) return true
             return prevWord in PRESERVED_HYPHEN_PREFIXES || "$prevWord-$nextWord" in PRESERVED_COMPOUNDS
         }
     }

@@ -192,4 +192,74 @@ class ReflowPipelineTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun realPdfBoxPortugueseDissertationWith15LineSpacingAndAccentsReflowsWithoutBrokenParagraphs() {
+        val tmpDir = Files.createTempDirectory("demic_test_pdfbox_diss").toFile()
+        try {
+            val pdfFile = File(tmpDir, "dissertacao_pt.pdf")
+            PDDocument().use { doc ->
+                val p0 = PDPage(PDRectangle.A4)
+                doc.addPage(p0)
+                PDPageContentStream(doc, p0).use { cs ->
+                    fun write(font: PDType1Font, size: Float, x: Float, y: Float, text: String) {
+                        cs.beginText()
+                        cs.setFont(font, size)
+                        cs.newLineAtOffset(x, y)
+                        cs.showText(text)
+                        cs.endText()
+                    }
+                    write(PDType1Font.TIMES_BOLD, 13f, 85f, 770f, "PONTIFICIA UNIVERSIDADE CATOLICA DO RIO DE JANEIRO")
+                    write(PDType1Font.TIMES_ROMAN, 12f, 85f, 690f, "Joao Pedro Conceicao")
+                    write(PDType1Font.TIMES_BOLD, 16f, 85f, 610f, "Avaliacao de Protocolos de Consenso para")
+                    write(PDType1Font.TIMES_BOLD, 16f, 85f, 586f, "Preservacao de Dissertacoes e Teses")
+                    write(PDType1Font.TIMES_ROMAN, 10f, 220f, 470f, "Dissertacao apresentada ao Programa de Pos-Graduacao em Informatica")
+                    write(PDType1Font.TIMES_ROMAN, 10f, 220f, 445f, "Orientador: Prof. Dr. Ricardo Magalhaes")
+                }
+
+                val p1 = PDPage(PDRectangle.A4)
+                doc.addPage(p1)
+                PDPageContentStream(doc, p1).use { cs ->
+                    fun write(font: PDType1Font, size: Float, x: Float, y: Float, text: String) {
+                        cs.beginText()
+                        cs.setFont(font, size)
+                        cs.newLineAtOffset(x, y)
+                        cs.showText(text)
+                        cs.endText()
+                    }
+                    write(PDType1Font.TIMES_BOLD, 14f, 85f, 750f, "1 INTRODUCAO")
+                    // WinAnsi accented Portuguese strings at 12pt with 21.5pt (1.5x) leading
+                    write(PDType1Font.TIMES_ROMAN, 12f, 120f, 710f, "A preserva\u00e7\u00e3o digital de disserta\u00e7\u00f5es, teses e textos acad\u00eamicos")
+                    write(PDType1Font.TIMES_ROMAN, 12f, 85f, 688.5f, "exige solu\u00e7\u00f5es resilientes contra falhas de codifica\u00e7\u00e3o e quebras")
+                    write(PDType1Font.TIMES_ROMAN, 12f, 85f, 667.0f, "indevidas de par\u00e1grafos em telas compactas de leitura.")
+                    write(PDType1Font.TIMES_ROMAN, 12f, 120f, 645.5f, "Al\u00e9m disso, a integra\u00e7\u00e3o de dicion\u00e1rios tril\u00edngues amplia a")
+                    write(PDType1Font.TIMES_ROMAN, 12f, 85f, 624.0f, "compreens\u00e3o de conceitos em portugu\u00eas, ingl\u00eas e espanhol.")
+                }
+                doc.save(pdfFile)
+            }
+
+            val cacheDir = File(tmpDir, "cache")
+            JvmPdfDocumentProbe(pdfFile).use { probe ->
+                val result = AcademicReflowEngine().processToCacheDir(
+                    probe = probe,
+                    documentId = "pdfbox_diss",
+                    fallbackFileName = pdfFile.name,
+                    outputDir = cacheDir
+                )
+                assertEquals("dissertation", result.manifest.documentProfile)
+                assertEquals("pt-BR", result.manifest.language)
+                val html = File(cacheDir, "chapter_0.html").readText(Charsets.UTF_8)
+                assertTrue(
+                    "Accents, cedillas, tildes, and 1.5-spaced lines must form intact paragraphs: $html",
+                    html.contains("A preservação digital de dissertações, teses e textos acadêmicos exige soluções resilientes contra falhas de codificação e quebras indevidas de parágrafos")
+                )
+                assertTrue(
+                    "Second indented paragraph must be kept distinct and intact: $html",
+                    html.contains("Além disso, a integração de dicionários trilíngues amplia a compreensão de conceitos em português, inglês e espanhol.")
+                )
+            }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

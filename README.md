@@ -10,7 +10,9 @@ Demic runs a deterministic layout segmentation and typographic reflow engine ent
 
 ### Main Capabilities
 
-- Local layout analysis for single-column, two-column, and mixed-layout academic PDFs (adaptive XY-Cut zone segmentation).
+- Local layout analysis for single-column, two-column, and mixed-layout academic PDFs (adaptive XY-Cut zone segmentation), paired with automatic and user-selectable conversion profiles for **journal articles** versus **dissertations, theses, preprints, and long single-column manuscripts** (adaptive 1.5/double-spacing leading calibration, Table of Contents protection, indented academic blockquotes, and page-bottom footnote separation).
+- Deterministic diacritic and glyph recovery for Portuguese, Spanish, and Latin typography (spatial fusion of TeX OT1 overstruck accents and cedillas, Adobe Glyph List / WinAnsi fallback when `/ToUnicode` maps are missing, and collapsible space normalization).
+- Kindle-style strictly offline trilingual dictionary (**Portuguese, English, and Spanish**) embedded locally in compact block-compressed `.demicdict` archives, featuring morphological lemmatization, enclitic pronoun stripping, and Portuguese translations for English and Spanish terms.
 - Statistical removal of repetitive running headers, footers, page numbers, peer-review line numbers, and rotated lateral margin stamps.
 - Visual extraction of article titles and authors from page typography, filtering out common word-processor template metadata artifacts.
 - Bilingual dehyphenation (English and Brazilian Portuguese), preserving Portuguese enclitic pronouns and known compound terms across line breaks.
@@ -76,7 +78,9 @@ O Demic é um leitor acadêmico de código aberto para Android, integralmente of
 
 ### Principais Recursos
 
-- Análise geométrica local para PDFs acadêmicos de uma coluna, duas colunas e leiautes mistos por segmentação adaptativa XY-Cut.
+- Análise geométrica local para PDFs acadêmicos de uma coluna, duas colunas e leiautes mistos por segmentação adaptativa XY-Cut, combinada a perfis automáticos e selecionáveis para **artigos científicos** e para **dissertações, teses, preprints e textos longos** (calibração adaptativa de entrelinha 1,5 e dupla, proteção de sumários com linhas pontilhadas, citações diretas longas em bloco e separação de notas de rodapé).
+- Recuperação determinística de acentuação, cedilha, til e ligaduras em português e espanhol (recomposição espacial de acentos sobrepostos TeX OT1, decodificação alternativa via Adobe Glyph List / WinAnsi em fontes sem tabela `/ToUnicode` e normalização de espaços inquebráveis).
+- Dicionário trilíngue integralmente offline (**português, inglês e espanhol**) ao estilo Kindle, embarcado localmente em arquivos compactados `.demicdict`, com lematização morfológica, tratamento de ênclises pronominais e tradução para o português ao consultar termos em inglês ou espanhol.
 - Remoção estatística de cabeçalhos e rodapés repetitivos, numeração isolada de páginas, números de linha de revisão por pares e carimbos verticais de margem.
 - Extração visual do título e da autoria diretamente da tipografia da primeira página, descartando metadados residuais de modelos de edição.
 - Desifenização bilíngue (português brasileiro e inglês), com preservação de próclises e ênclises pronominais em português e de compostos hifenizados conhecidos.

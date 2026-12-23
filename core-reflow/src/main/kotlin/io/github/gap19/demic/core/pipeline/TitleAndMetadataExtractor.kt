@@ -2,6 +2,7 @@ package io.github.gap19.demic.core.pipeline
 
 import io.github.gap19.demic.core.model.GlyphSpacing
 import io.github.gap19.demic.core.model.ProbedPage
+import io.github.gap19.demic.core.model.ResolvedDocumentProfile
 import kotlin.math.abs
 
 data class ExtractedMetadata(
@@ -17,15 +18,22 @@ class TitleAndMetadataExtractor {
         pages: List<ProbedPage>,
         rawMetadataTitle: String?,
         rawMetadataAuthor: String?,
-        fallbackFileName: String
+        fallbackFileName: String,
+        profile: ResolvedDocumentProfile = ResolvedDocumentProfile.ARTICLE
     ): ExtractedMetadata {
         val bodyFont = estimateBodyFont(pages)
         val language = detectLanguage(pages)
 
         val firstPage = pages.firstOrNull()
-        val visualLines = if (firstPage != null) extractTopLines(firstPage) else emptyList()
+        val cutoffFraction = if (profile == ResolvedDocumentProfile.DISSERTATION) 0.80f else 0.58f
+        val visualLines = if (firstPage != null) extractTopLines(firstPage, cutoffFraction) else emptyList()
 
-        val visualTitle = extractVisualTitle(visualLines, bodyFont)
+        var visualTitle = extractVisualTitle(visualLines, bodyFont, profile)
+        // On multi-page dissertation front matter, page 0 may be a minimal cover while page 1 (Folha de Rosto) carries the clearer title
+        if (visualTitle.isNullOrBlank() && profile == ResolvedDocumentProfile.DISSERTATION && pages.size >= 2) {
+            val secondLines = extractTopLines(pages[1], 0.72f)
+            visualTitle = extractVisualTitle(secondLines, bodyFont, profile)
+        }
         val cleanMetaTitle = sanitizeMetadataTitle(rawMetadataTitle)
 
         val resolvedTitle = when {
@@ -34,7 +42,7 @@ class TitleAndMetadataExtractor {
             else -> cleanFileNameTitle(fallbackFileName)
         }
 
-        val visualAuthors = extractVisualAuthors(visualLines, visualTitle, bodyFont)
+        val visualAuthors = extractVisualAuthors(visualLines, visualTitle, bodyFont, profile)
         val cleanMetaAuthor = sanitizeMetadataAuthor(rawMetadataAuthor)
         val resolvedAuthors = when {
             !visualAuthors.isNullOrBlank() -> visualAuthors
@@ -43,7 +51,7 @@ class TitleAndMetadataExtractor {
         }
 
         val preambleCutoffY = if (firstPage != null && visualTitle != null) {
-            computePreambleCutoffY(visualLines, visualTitle, firstPage.heightPt)
+            computePreambleCutoffY(visualLines, visualTitle, firstPage.heightPt, profile)
         } else {
             null
         }
@@ -64,8 +72,8 @@ class TitleAndMetadataExtractor {
         val isBold: Boolean
     )
 
-    private fun extractTopLines(page: ProbedPage): List<TopLine> {
-        val cutoffY = page.heightPt * 0.58f
+    private fun extractTopLines(page: ProbedPage, cutoffFraction: Float = 0.58f): List<TopLine> {
+        val cutoffY = page.heightPt * cutoffFraction
         val glyphs = page.glyphs
             .filter { it.y < cutoffY && abs(it.rotationDeg) < 30f && it.unicode.isNotEmpty() }
             .sortedWith(compareBy({ it.baselineY }, { it.x }))
@@ -106,7 +114,11 @@ class TitleAndMetadataExtractor {
         }
     }
 
-    private fun extractVisualTitle(lines: List<TopLine>, bodyFont: Float): String? {
+    private fun extractVisualTitle(
+        lines: List<TopLine>,
+        bodyFont: Float,
+        profile: ResolvedDocumentProfile = ResolvedDocumentProfile.ARTICLE
+    ): String? {
         if (lines.isEmpty()) return null
 
         val stopIdx = lines.indexOfFirst { line ->
@@ -173,9 +185,10 @@ class TitleAndMetadataExtractor {
             val words = joined.split(Regex("\\s+")).count { it.any { c -> c.isLetter() } }
             val avgFont = grp.map { it.fontSize }.average().toFloat()
             val mastheadPenalty = if (words <= 3 && grp.first().y < 140f) 0.58f else 1.0f
+            val institutionPenalty = if (profile == ResolvedDocumentProfile.DISSERTATION && isInstitutionalMasthead(joined)) 0.18f else 1.0f
             val lengthBonus = if (words >= 4) 1.25f else 0.85f
             val blacklistPenalty = if (isBlacklistedTitle(joined)) 0.01f else 1.0f
-            avgFont * mastheadPenalty * lengthBonus * blacklistPenalty
+            avgFont * mastheadPenalty * institutionPenalty * lengthBonus * blacklistPenalty
         } ?: return null
 
         val joined = bestGroup.joinToString(" ") { it.text.trim() }
@@ -188,7 +201,8 @@ class TitleAndMetadataExtractor {
     private fun computePreambleCutoffY(
         lines: List<TopLine>,
         visualTitle: String,
-        pageHeightPt: Float
+        pageHeightPt: Float,
+        profile: ResolvedDocumentProfile = ResolvedDocumentProfile.ARTICLE
     ): Float? {
         val stopIdx = lines.indexOfFirst { line ->
             val low = line.text.lowercase().trim()
@@ -198,10 +212,14 @@ class TitleAndMetadataExtractor {
                 low == "resumo" ||
                 low.startsWith("resumo.") ||
                 low.startsWith("resumo:") ||
+                low == "resumen" ||
+                low.startsWith("resumen.") ||
+                low.startsWith("resumen:") ||
                 low.startsWith("1. introduction") ||
                 low.startsWith("1 introduction") ||
                 low.startsWith("1. introdução") ||
                 low.startsWith("1 introdução") ||
+                low.startsWith("1. introducción") ||
                 low.startsWith("i. introduction")
         }
         if (stopIdx != -1) {
@@ -213,35 +231,67 @@ class TitleAndMetadataExtractor {
         val titleEndIdx = lines.indexOfLast {
             it.text.trim().length >= 6 && visualTitle.contains(it.text.trim(), ignoreCase = true)
         }
-        return if (titleEndIdx != -1) {
-            (lines[titleEndIdx].yEnd + 1.5f).coerceAtLeast(0f)
-        } else {
-            null
+        if (titleEndIdx != -1) {
+            // On a dissertation cover where author/title occupy the middle of page 0 without prose below,
+            // cut right below the title only if the title sits in the upper half of the page.
+            if (profile == ResolvedDocumentProfile.DISSERTATION && lines[titleEndIdx].yEnd > pageHeightPt * 0.56f) {
+                return null
+            }
+            return (lines[titleEndIdx].yEnd + 1.5f).coerceAtLeast(0f)
         }
+        return null
     }
 
-    private fun extractVisualAuthors(lines: List<TopLine>, visualTitle: String?, bodyFont: Float): String? {
+    private fun extractVisualAuthors(
+        lines: List<TopLine>,
+        visualTitle: String?,
+        bodyFont: Float,
+        profile: ResolvedDocumentProfile = ResolvedDocumentProfile.ARTICLE
+    ): String? {
         if (lines.isEmpty() || visualTitle == null) return null
+        val titleStartIdx = lines.indexOfFirst { visualTitle.contains(it.text.trim(), ignoreCase = true) }
         val titleEndIdx = lines.indexOfLast { visualTitle.contains(it.text.trim(), ignoreCase = true) }
-        if (titleEndIdx == -1 || titleEndIdx + 1 >= lines.size) return null
+        if (titleEndIdx == -1) return null
 
         val candidates = mutableListOf<String>()
-        for (i in (titleEndIdx + 1) until minOf(lines.size, titleEndIdx + 8)) {
+        val scanIndices = buildList {
+            for (i in (titleEndIdx + 1) until minOf(lines.size, titleEndIdx + 8)) add(i)
+            // ABNT dissertation covers frequently place the author name ABOVE the dissertation title
+            if (profile == ResolvedDocumentProfile.DISSERTATION && titleStartIdx > 0) {
+                for (i in (titleStartIdx - 1) downTo maxOf(0, titleStartIdx - 4)) add(i)
+            }
+        }
+
+        for (i in scanIndices) {
             val line = lines[i]
             val text = line.text.trim()
             val low = text.lowercase()
-            if (low.startsWith("abstract") || low.startsWith("resumo") || low.startsWith("1.") || low.startsWith("keywords") || low.startsWith("palavras")) {
+            if (low.startsWith("abstract") || low.startsWith("resumo") || low.startsWith("resumen") ||
+                low.startsWith("1.") || low.startsWith("keywords") || low.startsWith("palavras")
+            ) {
                 break
             }
             if (text.contains("@") ||
+                isInstitutionalMasthead(text) ||
+                low.contains("orientador") ||
+                low.contains("coorientador") ||
+                low.contains("advisor") ||
+                low.contains("supervisor") ||
+                low.contains("dissertação") ||
+                low.contains("dissertacao") ||
+                low.contains("tese ") ||
+                low.contains("monografia") ||
+                low.contains("programa de ") ||
                 low.contains("university") ||
                 low.contains("universidade") ||
+                low.contains("universidad") ||
                 low.contains("department") ||
                 low.contains("departamento") ||
                 low.contains("instituto") ||
                 low.contains("institute") ||
                 low.contains("faculdade") ||
                 low.contains("rio de janeiro") ||
+                low.contains("são paulo") ||
                 low.contains("brazil") ||
                 low.contains("brasil") ||
                 low.contains("ccs concepts") ||
@@ -262,6 +312,11 @@ class TitleAndMetadataExtractor {
         }
         val joined = candidates.joinToString(", ").replace(Regex(",\\s*,"), ",").trim(' ', ',')
         return if (joined.length in 4..240) joined else null
+    }
+
+    private fun isInstitutionalMasthead(text: String): Boolean {
+        val low = text.lowercase().trim()
+        return INSTITUTIONAL_HEADER_PREFIXES.any { low.startsWith(it) || low.contains(" $it") }
     }
 
     private fun sanitizeMetadataTitle(raw: String?): String? {
@@ -299,12 +354,13 @@ class TitleAndMetadataExtractor {
 
     private fun detectLanguage(pages: List<ProbedPage>): String {
         val sampleText = buildString {
-            for (page in pages.take(4)) {
+            for (page in pages.take(6)) {
                 for (g in page.glyphs) {
                     append(g.unicode)
-                    if (length > 18000) break
+                    if (length > 22000) break
                 }
                 append(' ')
+                if (length > 22000) break
             }
         }.lowercase()
 
@@ -312,12 +368,20 @@ class TitleAndMetadataExtractor {
         if (tokens.isEmpty()) return "en"
 
         var ptScore = 0
+        var esScore = 0
         var enScore = 0
         for (tok in tokens) {
-            if (tok in PT_STOPWORDS) ptScore++
-            if (tok in EN_STOPWORDS) enScore++
+            if (tok in PT_STOPWORDS) ptScore += 1
+            if (tok in PT_DISTINCTIVE_STOPWORDS) ptScore += 2
+            if (tok in ES_STOPWORDS) esScore += 1
+            if (tok in ES_DISTINCTIVE_STOPWORDS) esScore += 2
+            if (tok in EN_STOPWORDS) enScore += 2
         }
-        return if (ptScore > enScore * 1.15) "pt-BR" else "en"
+        return when {
+            ptScore >= esScore && ptScore > enScore * 1.10 -> "pt-BR"
+            esScore > ptScore * 1.08 && esScore > enScore * 1.10 -> "es"
+            else -> "en"
+        }
     }
 
     private fun estimateBodyFont(pages: List<ProbedPage>): Float {
@@ -370,10 +434,45 @@ class TitleAndMetadataExtractor {
             "unknown"
         )
 
+        private val INSTITUTIONAL_HEADER_PREFIXES = listOf(
+            "universidade ",
+            "pontifícia universidade",
+            "pontificia universidade",
+            "universidad ",
+            "university of ",
+            "instituto ",
+            "faculdade ",
+            "escola politécnica",
+            "escola politecnica",
+            "ministério da educação",
+            "ministerio da educacao",
+            "programa de pós-graduação",
+            "programa de pos-graduacao",
+            "centro de ciências",
+            "centro de tecnologia",
+            "departamento de "
+        )
+
         private val PT_STOPWORDS = setOf(
             "de", "da", "do", "das", "dos", "para", "com", "uma", "como", "pela", "pelo",
             "que", "em", "na", "no", "nas", "nos", "por", "mais", "entre", "sobre", "são",
             "também", "este", "esta", "estes", "resultados", "resumo", "introdução", "referências"
+        )
+
+        private val PT_DISTINCTIVE_STOPWORDS = setOf(
+            "não", "uma", "da", "do", "das", "dos", "na", "no", "nas", "nos", "pela", "pelo",
+            "são", "também", "mais", "após", "através", "dissertação", "pesquisa", "introdução", "referências"
+        )
+
+        private val ES_STOPWORDS = setOf(
+            "de", "la", "el", "en", "los", "del", "las", "por", "un", "para", "con", "una",
+            "su", "al", "es", "como", "más", "pero", "sus", "este", "esta", "entre", "cuando",
+            "también", "sobre", "resultados", "resumen", "introducción", "referencias"
+        )
+
+        private val ES_DISTINCTIVE_STOPWORDS = setOf(
+            "el", "la", "los", "las", "del", "una", "al", "más", "pero", "según", "hacia",
+            "mediante", "desde", "cuando", "también", "investigación", "desarrollo", "resumen", "introducción"
         )
 
         private val EN_STOPWORDS = setOf(

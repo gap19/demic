@@ -25,7 +25,8 @@ data class ArticleEntity(
     val currentPdfPage: Int = 0,
     val addedAtEpochMs: Long,
     val lastReadAtEpochMs: Long,
-    @ColumnInfo(defaultValue = "0") val currentCharOffset: Int = 0
+    @ColumnInfo(defaultValue = "0") val currentCharOffset: Int = 0,
+    @ColumnInfo(defaultValue = "article") val documentProfile: String = "article"
 ) {
     companion object {
         const val STATUS_UNREAD = "UNREAD"

@@ -1,7 +1,9 @@
 package io.github.gap19.demic
 
+import io.github.gap19.demic.core.model.ReflowProfile
 import io.github.gap19.demic.data.PaperTheme
 import io.github.gap19.demic.data.ReaderFontFamily
+import io.github.gap19.demic.data.ReaderPreferences
 import io.github.gap19.demic.data.ReadingFlowMode
 import io.github.gap19.demic.locale.AppLocaleManager
 import io.github.gap19.demic.locale.LanguagePreference
@@ -24,5 +26,9 @@ class AppLocaleAndPreferencesTest {
         assertEquals(PaperTheme.CREAM, PaperTheme.fromKey("unknown"))
         assertEquals(ReaderFontFamily.LITERATA, ReaderFontFamily.fromKey("unknown"))
         assertEquals(ReadingFlowMode.PAGINATED, ReadingFlowMode.fromKey("unknown"))
+        assertEquals(ReflowProfile.AUTO, ReflowProfile.fromKey(null))
+        assertEquals(ReflowProfile.ARTICLE, ReflowProfile.fromKey("article"))
+        assertEquals(ReflowProfile.DISSERTATION, ReflowProfile.fromKey("dissertation"))
+        assertEquals(true, ReaderPreferences().instantDictionaryOnSelect)
     }
 }

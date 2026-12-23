@@ -69,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.gap19.demic.R
+import io.github.gap19.demic.core.model.ReflowProfile
 import io.github.gap19.demic.data.ArticleEntity
 import java.io.File
 import kotlin.math.roundToInt
@@ -86,6 +87,8 @@ data class ImportProgressState(
 fun LibraryScreen(
     articles: List<ArticleEntity>,
     importProgress: ImportProgressState?,
+    selectedImportProfile: ReflowProfile,
+    onSelectImportProfile: (ReflowProfile) -> Unit,
     errorMessage: String?,
     onDismissError: () -> Unit,
     onImportClick: () -> Unit,
@@ -93,6 +96,7 @@ fun LibraryScreen(
     onLoadSampleClick: () -> Unit,
     onOpenArticle: (ArticleEntity) -> Unit,
     onUpdateStatus: (ArticleEntity, String) -> Unit,
+    onReprocessArticle: (ArticleEntity, ReflowProfile) -> Unit,
     onDeleteArticle: (ArticleEntity) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit
@@ -241,8 +245,14 @@ fun LibraryScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        ImportProfileSelectorButton(
+                            selected = selectedImportProfile,
+                            enabled = importProgress == null,
+                            onSelect = onSelectImportProfile
+                        )
                         Button(
                             onClick = onImportClick,
                             enabled = importProgress == null,
@@ -275,6 +285,8 @@ fun LibraryScreen(
         ) {
             if (articles.isEmpty() && importProgress == null) {
                 EmptyLibraryView(
+                    selectedImportProfile = selectedImportProfile,
+                    onSelectImportProfile = onSelectImportProfile,
                     onImportClick = onImportClick,
                     onLoadSampleClick = onLoadSampleClick
                 )
@@ -289,6 +301,7 @@ fun LibraryScreen(
                             onClick = { onOpenArticle(article) },
                             onMarkCompleted = { onUpdateStatus(article, ArticleEntity.STATUS_COMPLETED) },
                             onMarkReading = { onUpdateStatus(article, ArticleEntity.STATUS_READING) },
+                            onReprocessWithProfile = { profile -> onReprocessArticle(article, profile) },
                             onRequestDelete = { pendingDelete = article }
                         )
                         HorizontalDivider(
@@ -406,7 +419,64 @@ private fun FilterTab(
 }
 
 @Composable
+private fun ImportProfileSelectorButton(
+    selected: ReflowProfile,
+    enabled: Boolean,
+    onSelect: (ReflowProfile) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val shortLabel = when (selected) {
+        ReflowProfile.AUTO -> stringResource(R.string.profile_auto_short)
+        ReflowProfile.ARTICLE -> stringResource(R.string.profile_article_short)
+        ReflowProfile.DISSERTATION -> stringResource(R.string.profile_dissertation_short)
+    }
+    Box {
+        OutlinedButton(
+            onClick = { expanded = true },
+            enabled = enabled,
+            shape = RoundedCornerShape(4.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.library_import_profile_label, shortLabel),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.profile_auto)) },
+                onClick = {
+                    expanded = false
+                    onSelect(ReflowProfile.AUTO)
+                }
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.profile_article)) },
+                onClick = {
+                    expanded = false
+                    onSelect(ReflowProfile.ARTICLE)
+                }
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.profile_dissertation)) },
+                onClick = {
+                    expanded = false
+                    onSelect(ReflowProfile.DISSERTATION)
+                }
+            )
+        }
+    }
+}
+
+@Composable
 private fun EmptyLibraryView(
+    selectedImportProfile: ReflowProfile,
+    onSelectImportProfile: (ReflowProfile) -> Unit,
     onImportClick: () -> Unit,
     onLoadSampleClick: () -> Unit
 ) {
@@ -429,15 +499,22 @@ private fun EmptyLibraryView(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(modifier = Modifier.height(24.dp))
-        Button(
-            onClick = onImportClick,
-            shape = RoundedCornerShape(4.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = onImportClick,
+                shape = RoundedCornerShape(4.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
+            ) {
+                Text(stringResource(R.string.library_import_button))
+            }
+            ImportProfileSelectorButton(
+                selected = selectedImportProfile,
+                enabled = true,
+                onSelect = onSelectImportProfile
             )
-        ) {
-            Text(stringResource(R.string.library_import_button))
         }
         Spacer(modifier = Modifier.height(10.dp))
         OutlinedButton(
@@ -458,6 +535,7 @@ private fun ArticleListRow(
     onClick: () -> Unit,
     onMarkCompleted: () -> Unit,
     onMarkReading: () -> Unit,
+    onReprocessWithProfile: (ReflowProfile) -> Unit,
     onRequestDelete: () -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -524,9 +602,20 @@ private fun ArticleListRow(
             }
             Spacer(modifier = Modifier.height(8.dp))
             val pct = (article.currentProgressRatio * 100f).roundToInt().coerceIn(0, 100)
+            val isPdf = article.sourceFormat == "pdf"
+            val profileTag = if (isPdf) {
+                val badge = if (article.documentProfile.equals("dissertation", ignoreCase = true)) {
+                    stringResource(R.string.library_profile_badge_dissertation)
+                } else {
+                    stringResource(R.string.library_profile_badge_article)
+                }
+                " · $badge"
+            } else {
+                ""
+            }
             Text(
                 text = "${pluralStringResource(R.plurals.library_pages_format, article.pageCount, article.pageCount)}  |  " +
-                    "${stringResource(R.string.library_columns_format, article.detectedColumns)}  |  " +
+                    "${stringResource(R.string.library_columns_format, article.detectedColumns)}$profileTag  |  " +
                     stringResource(R.string.library_progress_format, pct),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -571,6 +660,25 @@ private fun ArticleListRow(
                         onMarkReading()
                     }
                 )
+                if (article.sourceFormat == "pdf") {
+                    val isDissertation = article.documentProfile.equals("dissertation", ignoreCase = true)
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(
+                                    if (isDissertation) R.string.library_reprocess_as_article
+                                    else R.string.library_reprocess_as_dissertation
+                                )
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onReprocessWithProfile(
+                                if (isDissertation) ReflowProfile.ARTICLE else ReflowProfile.DISSERTATION
+                            )
+                        }
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.library_delete_action)) },
                     onClick = {

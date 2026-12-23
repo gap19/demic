@@ -24,6 +24,17 @@
     <string name="library_delete_message">Remove \"%1$s\" and its local annotations from the Demic library? Your original file outside the app remains untouched.</string>
     <string name="library_mark_completed">Mark as completed</string>
     <string name="library_mark_reading">Mark as reading</string>
+    <string name="library_reprocess_as_article">Reprocess as journal article</string>
+    <string name="library_reprocess_as_dissertation">Reprocess as dissertation / free text</string>
+    <string name="library_profile_badge_article">Article</string>
+    <string name="library_profile_badge_dissertation">Dissertation</string>
+    <string name="library_import_profile_label">Text type: %1$s</string>
+    <string name="profile_auto">Automatic</string>
+    <string name="profile_article">Journal article (1–2 col.)</string>
+    <string name="profile_dissertation">Dissertation, thesis, or preprint</string>
+    <string name="profile_auto_short">Auto</string>
+    <string name="profile_article_short">Article</string>
+    <string name="profile_dissertation_short">Dissertation / Free</string>
     <string name="library_delete_action">Remove</string>
     <string name="library_import_error">This file could not be processed locally.</string>
     <string name="import_error_encrypted">This PDF is password protected and cannot be processed.</string>
@@ -41,6 +52,7 @@
     <string name="action_settings">Settings</string>
     <string name="action_about">About</string>
     <string name="action_search">Search</string>
+    <string name="action_define">Dictionary</string>
     <string name="action_highlight">Highlight</string>
     <string name="action_more_options">More options</string>
 
@@ -85,6 +97,9 @@
     <string name="appearance_mode_paginated">Paginated (Kindle)</string>
     <string name="appearance_mode_scroll">Continuous scroll</string>
     <string name="appearance_harmonize_figures">Blend figures with paper tone</string>
+    <string name="appearance_instant_dictionary">Instant dictionary on word selection</string>
+    <string name="appearance_conversion_profile">PDF conversion profile</string>
+    <string name="appearance_conversion_profile_hint">Rebuilds the current PDF without affecting your saved highlights or notes.</string>
 
     <!-- Academic Panels -->
     <string name="panel_tab_toc">Sections</string>
@@ -106,6 +121,14 @@
     <string name="selection_note_hint">Add an optional study note for this passage</string>
     <string name="selection_save_highlight">Save highlight</string>
     <string name="selection_open_original">View paragraph in original PDF</string>
+    <string name="selection_lookup_dictionary">Look up in offline dictionary</string>
+    <string name="dictionary_sheet_title">Offline dictionary</string>
+    <string name="dictionary_search_hint">Look up word in PT, EN, or ES</string>
+    <string name="dictionary_inflected_from">Inflected form of «%1$s»</string>
+    <string name="dictionary_also_form_of">Also a form of: %1$s</string>
+    <string name="dictionary_pt_translation_label">Portuguese translation</string>
+    <string name="dictionary_not_found">No entry found in the offline %1$s dictionary.</string>
+    <string name="dictionary_expand">Full entry</string>
     <string name="color_ochre">Ochre</string>
     <string name="color_sage">Sage</string>
     <string name="color_slate">Slate</string>
@@ -124,6 +147,10 @@
     <string name="settings_volume_keys_desc">Use physical volume up and volume down keys while in paginated mode.</string>
     <string name="settings_keep_screen_on">Keep screen awake while reading</string>
     <string name="settings_keep_screen_on_desc">Prevents display timeout during uninterrupted study sessions.</string>
+    <string name="settings_instant_dictionary">Kindle-style dictionary card on word selection</string>
+    <string name="settings_instant_dictionary_desc">Automatically shows offline definitions (PT, EN, ES) and Portuguese translations when a single word is selected.</string>
+    <string name="settings_default_profile_section">Default PDF conversion profile</string>
+    <string name="settings_default_profile_desc">Automatic inspects page count, column geometry, line spacing, and thesis/preprint markers to preserve compact journal papers while optimizing dissertations and long single-column texts.</string>
     <string name="settings_privacy_section">Offline guarantee</string>
     <string name="settings_privacy_summary">This application does not declare Android network permissions (INTERNET or ACCESS_NETWORK_STATE). No documents, notes, or diagnostics can leave this device.</string>
 
@@ -136,5 +163,5 @@
     <string name="about_license_heading">Open-Source License (MIT)</string>
     <string name="about_license_body">Licensed under the MIT License. Source code is publicly available at github.com/gap19/demic.</string>
     <string name="about_third_party_heading">Third-Party Open-Source Components</string>
-    <string name="about_third_party_body">PDFBox-Android (Apache License 2.0); AndroidX, Jetpack Compose, Room, and WebKit (Apache License 2.0); Jsoup (MIT License); Kotlin Standard Library and Coroutines (Apache License 2.0); Literata, Source Serif 4, Inter, and Atkinson Hyperlegible typefaces (SIL Open Font License 1.1).</string>
+    <string name="about_third_party_body">PDFBox-Android (Apache License 2.0); AndroidX, Jetpack Compose, Room, and WebKit (Apache License 2.0); Jsoup (MIT License); Kotlin Standard Library and Coroutines (Apache License 2.0); Literata, Source Serif 4, Inter, and Atkinson Hyperlegible typefaces (SIL Open Font License 1.1); offline dictionary data derived from Open English WordNet (CC BY 4.0 / Princeton WordNet License), OpenWordNet-PT &amp; MCR 3.0 Spanish WordNet (CC BY 4.0 / CC BY 3.0), and Portuguese/Spanish Wiktionary via Wiktextract (CC BY-SA 4.0, standalone lexical assets in assets/dictionaries/).</string>
 </resources>

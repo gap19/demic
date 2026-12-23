@@ -2,6 +2,27 @@ package io.github.gap19.demic.core.model
 
 import kotlinx.serialization.Serializable
 
+enum class ReflowProfile(val storageKey: String) {
+    AUTO("auto"),
+    ARTICLE("article"),
+    DISSERTATION("dissertation");
+
+    companion object {
+        fun fromKey(key: String?): ReflowProfile =
+            entries.firstOrNull { it.storageKey.equals(key, ignoreCase = true) } ?: AUTO
+    }
+}
+
+enum class ResolvedDocumentProfile(val storageKey: String) {
+    ARTICLE("article"),
+    DISSERTATION("dissertation");
+
+    companion object {
+        fun fromKey(key: String?): ResolvedDocumentProfile =
+            entries.firstOrNull { it.storageKey.equals(key, ignoreCase = true) } ?: ARTICLE
+    }
+}
+
 @Serializable
 data class DemicManifest(
     val version: Int = 1,
@@ -18,7 +39,8 @@ data class DemicManifest(
     val tables: List<TableAssetMeta>,
     val references: Map<String, ReferenceEntry>,
     val paragraphAnchors: List<ParagraphAnchor>,
-    val coverImageFile: String? = null
+    val coverImageFile: String? = null,
+    val documentProfile: String = "article"
 )
 
 @Serializable
@@ -116,6 +138,19 @@ sealed class ReflowBlock {
         val isAbstract: Boolean = false
     ) : ReflowBlock()
 
+    data class BlockQuote(
+        override val anchorId: String,
+        override val sourcePage: Int,
+        val spans: List<InlineSpan>
+    ) : ReflowBlock()
+
+    data class Footnote(
+        override val anchorId: String,
+        override val sourcePage: Int,
+        val marker: String?,
+        val spans: List<InlineSpan>
+    ) : ReflowBlock()
+
     data class DisplayEquation(
         override val anchorId: String,
         override val sourcePage: Int,
@@ -181,5 +216,6 @@ data class ReflowDiagnostics(
     val referenceCount: Int,
     val linkedCitationCount: Int,
     val strippedBoilerplateLines: Int,
-    val elapsedMs: Long
+    val elapsedMs: Long,
+    val documentProfile: String = "article"
 )
