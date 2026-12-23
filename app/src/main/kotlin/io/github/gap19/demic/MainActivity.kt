@@ -29,19 +29,17 @@ import androidx.core.content.IntentCompat
 import androidx.core.view.WindowCompat
 import io.github.gap19.demic.data.ArticleEntity
 import io.github.gap19.demic.data.ImportFailure
+import io.github.gap19.demic.data.ImportQueueManager
 import io.github.gap19.demic.data.LibraryRepository
 import io.github.gap19.demic.data.ReaderPreferencesRepository
 import io.github.gap19.demic.data.ReadingFlowMode
 import io.github.gap19.demic.locale.AppLocaleManager
-import io.github.gap19.demic.ui.library.ImportProgressState
 import io.github.gap19.demic.ui.library.LibraryScreen
 import io.github.gap19.demic.ui.reader.ReaderScreen
 import io.github.gap19.demic.ui.settings.AboutScreen
 import io.github.gap19.demic.ui.settings.SettingsScreen
 import io.github.gap19.demic.ui.theme.DemicTheme
 import io.github.gap19.demic.ui.theme.blendedPaperSurfaceArgb
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -57,9 +55,10 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var prefsRepo: ReaderPreferencesRepository
     private lateinit var libraryRepo: LibraryRepository
+    private lateinit var importQueue: ImportQueueManager
 
-    /** Document shared with or opened by Demic that still awaits import. */
-    private val pendingUri = MutableStateFlow<Uri?>(null)
+    /** Documents shared with or opened by Demic that still await import. */
+    private val pendingUris = MutableStateFlow<List<Uri>>(emptyList())
     private val volumeTurnFlow = MutableSharedFlow<Int>(extraBufferCapacity = 8)
 
     @Volatile
@@ -68,6 +67,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         prefsRepo = ReaderPreferencesRepository.getInstance(applicationContext)
         libraryRepo = LibraryRepository(applicationContext)
+        importQueue = ImportQueueManager.getInstance(applicationContext)
         AppLocaleManager.apply(prefsRepo.load().languagePreference)
 
         super.onCreate(savedInstanceState)
@@ -85,14 +85,15 @@ class MainActivity : AppCompatActivity() {
             val articlesFlow = remember { libraryRepo.observeArticles() }
             val articlesOrNull by articlesFlow.collectAsState(initial = null)
             val articles = articlesOrNull.orEmpty()
-            val incoming by pendingUri.collectAsState()
+            val incomingUris by pendingUris.collectAsState()
             val scope = rememberCoroutineScope()
 
             var routeName by rememberSaveable { mutableStateOf(RouteNames.LIBRARY) }
             var openArticleId by rememberSaveable { mutableStateOf<String?>(null) }
             var lastOpened by remember { mutableStateOf<ArticleEntity?>(null) }
-            var importProgress by remember { mutableStateOf<ImportProgressState?>(null) }
-            var importJob by remember { mutableStateOf<Job?>(null) }
+            val importProgress by importQueue.progress.collectAsState()
+            val queueFailure by importQueue.failure.collectAsState()
+            val queueOpenRequest by importQueue.openRequest.collectAsState()
             var importError by remember { mutableStateOf<String?>(null) }
 
             val activeReader = routeName == RouteNames.READER && openArticleId != null
@@ -135,45 +136,38 @@ class MainActivity : AppCompatActivity() {
                 routeName = RouteNames.READER
             }
 
-            fun runImport(
-                openWhenDone: Boolean = true,
-                block: suspend (onProgress: (Int, Int) -> Unit) -> ArticleEntity
-            ) {
-                importJob?.cancel()
-                importProgress = ImportProgressState(0, 1)
-                importJob = scope.launch {
-                    try {
-                        val imported = block { cur, tot -> importProgress = ImportProgressState(cur, tot) }
-                        if (openWhenDone) openReader(imported)
-                    } catch (e: CancellationException) {
-                        // Cancelled by the reader; partial files are removed by the repository.
-                    } catch (e: Exception) {
-                        importError = describeImportFailure(e)
-                    } finally {
-                        if (importJob == coroutineContext[Job]) {
-                            importProgress = null
-                            importJob = null
-                        }
-                    }
+            LaunchedEffect(queueFailure) {
+                val report = queueFailure ?: return@LaunchedEffect
+                val reason = describeImportFailure(report.firstError)
+                importError = when {
+                    report.failedCount > 1 -> resources.getQuantityString(R.plurals.library_import_queue_partial_error, report.failedCount, report.failedCount, "${report.firstLabel}: $reason")
+                    report.batchTotal > 1 && report.firstLabel.isNotBlank() -> "${report.firstLabel}: $reason"
+                    else -> reason
                 }
+                importQueue.consumeFailure()
             }
 
-            LaunchedEffect(incoming) {
-                val uri = incoming ?: return@LaunchedEffect
-                pendingUri.value = null
+            LaunchedEffect(queueOpenRequest) {
+                val imported = queueOpenRequest ?: return@LaunchedEffect
+                if (routeName == RouteNames.LIBRARY) openReader(imported)
+                importQueue.consumeOpenRequest()
+            }
+
+            LaunchedEffect(incomingUris) {
+                if (incomingUris.isEmpty()) return@LaunchedEffect
+                val uris = incomingUris
+                pendingUris.value = emptyList()
                 openArticleId = null
                 lastOpened = null
                 routeName = RouteNames.LIBRARY
-                val targetProfile = prefs.defaultImportProfile
-                runImport { progress -> libraryRepo.importFromUri(uri, targetProfile, progress) }
+                importQueue.enqueueUris(uris, prefs.defaultImportProfile, openIfSingle = true)
             }
 
             val filePickerLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.OpenDocument()
-            ) { uri ->
-                if (uri != null) {
-                    val targetProfile = prefs.defaultImportProfile
-                    runImport { progress -> libraryRepo.importFromUri(uri, targetProfile, progress) }
+                contract = ActivityResultContracts.OpenMultipleDocuments()
+            ) { uris ->
+                if (uris.isNotEmpty()) {
+                    importQueue.enqueueUris(uris, prefs.defaultImportProfile, openIfSingle = true)
                 }
             }
 
@@ -206,25 +200,18 @@ class MainActivity : AppCompatActivity() {
                             onImportClick = {
                                 filePickerLauncher.launch(arrayOf("application/pdf", "application/epub+zip"))
                             },
-                            onCancelImport = {
-                                importJob?.cancel()
-                                importJob = null
-                                importProgress = null
-                            },
-                            onLoadSampleClick = {
-                                runImport { progress -> libraryRepo.importBuiltInSample(progress) }
-                            },
+                            onCancelImport = { importQueue.cancelAll() },
+                            onLoadSampleClick = { importQueue.enqueueSample() },
                             onOpenArticle = { article -> openReader(article) },
                             onUpdateStatus = { article, status ->
                                 scope.launch { libraryRepo.updateStatus(article.id, status) }
                             },
-                            onReprocessArticle = { article, profile ->
-                                runImport(openWhenDone = false) { progress ->
-                                    libraryRepo.reprocessArticle(article, profile, progress)
-                                }
-                            },
+                            onReprocessArticle = { article, profile -> importQueue.enqueueReprocess(article, profile) },
                             onDeleteArticle = { article ->
                                 scope.launch { libraryRepo.deleteArticle(article) }
+                            },
+                            onDeleteArticles = { targets ->
+                                scope.launch { libraryRepo.deleteArticles(targets) }
                             },
                             onOpenSettings = { routeName = RouteNames.SETTINGS },
                             onOpenAbout = { routeName = RouteNames.ABOUT }
@@ -312,12 +299,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        val uri: Uri? = when (intent?.action) {
-            Intent.ACTION_VIEW -> intent.data
-            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-            else -> null
+        val collected = when (intent?.action) {
+            Intent.ACTION_VIEW -> listOfNotNull(intent.data)
+            Intent.ACTION_SEND -> listOfNotNull(
+                IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            )
+            Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(
+                intent,
+                Intent.EXTRA_STREAM,
+                Uri::class.java
+            ).orEmpty()
+            else -> emptyList()
+        }.filter { it.scheme == "content" }
+        if (collected.isNotEmpty()) {
+            pendingUris.value = pendingUris.value + collected
         }
-        if (uri != null && uri.scheme == "content") pendingUri.value = uri
     }
 
     private fun describeImportFailure(e: Throwable): String {

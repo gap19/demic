@@ -87,7 +87,7 @@ class TitleAndMetadataExtractor {
                 grouped.add(mutableListOf(g))
             } else {
                 val ref = last.first()
-                val tol = maxOf(3f, ref.fontSizePt * 0.45f)
+                val tol = maxOf(3f, minOf(28f, ref.fontSizePt) * 0.45f)
                 if (abs(g.baselineY - ref.baselineY) <= tol) {
                     last.add(g)
                 } else {
@@ -267,7 +267,10 @@ class TitleAndMetadataExtractor {
             val text = line.text.trim()
             val low = text.lowercase()
             if (low.startsWith("abstract") || low.startsWith("resumo") || low.startsWith("resumen") ||
-                low.startsWith("1.") || low.startsWith("keywords") || low.startsWith("palavras")
+                low.startsWith("1.") || FIRST_SECTION_HEADING_REGEX.containsMatchIn(text) ||
+                low.startsWith("table of contents") || low.startsWith("sumário") ||
+                low.startsWith("keywords") || low.startsWith("palavras") ||
+                looksLikeProseLine(text)
             ) {
                 break
             }
@@ -411,6 +414,26 @@ class TitleAndMetadataExtractor {
     }
 
     companion object {
+        /** "1 Introduction", "I. INTRODUCTION", "1 Introdução": the body has started, so author scanning stops. */
+        private val FIRST_SECTION_HEADING_REGEX = Regex(
+            "^(?:1|I)\\.?\\s+(?:introdu|background|motiva|overview|contexto|apresenta|preliminar)",
+            RegexOption.IGNORE_CASE
+        )
+
+        /** Lowercase particles that legitimately appear inside personal names. */
+        private val NAME_PARTICLES = setOf("de", "da", "do", "das", "dos", "e", "y", "van", "von", "der", "den", "del", "la", "le", "di", "du", "and")
+
+        /**
+         * Running prose (the first sentence of the introduction placed right below the authors)
+         * is mostly lowercase words, whereas author lists are mostly capitalised names.
+         */
+        private fun looksLikeProseLine(text: String): Boolean {
+            val words = text.split(Regex("\\s+")).map { it.trim(',', ';', '.', '(', ')') }.filter { it.any(Char::isLetter) }
+            if (words.size < 6) return false
+            val lowerWords = words.count { w -> w.first().isLowerCase() && w.lowercase() !in NAME_PARTICLES }
+            return lowerWords * 100 >= words.size * 40
+        }
+
         private val TITLE_BLACKLIST = listOf(
             "instruções aos autores",
             "instrucoes aos autores",

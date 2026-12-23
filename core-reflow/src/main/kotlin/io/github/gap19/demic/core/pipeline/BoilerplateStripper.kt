@@ -167,7 +167,7 @@ class BoilerplateStripper {
                 lines.add(mutableListOf(item))
             } else {
                 val ref = last.first().second
-                val tol = maxOf(3.0f, ref.fontSizePt * 0.45f)
+                val tol = maxOf(3.0f, minOf(24f, ref.fontSizePt) * 0.45f)
                 if (abs(item.second.baselineY - ref.baselineY) <= tol) last.add(item) else lines.add(mutableListOf(item))
             }
         }
@@ -255,7 +255,7 @@ class BoilerplateStripper {
             var placed = false
             for (rIdx in rows.lastIndex downTo maxOf(0, rows.lastIndex - 3)) {
                 val ref = rows[rIdx].first().second
-                val tol = maxOf(2.8f, minOf(ref.fontSizePt, item.second.fontSizePt) * 0.45f)
+                val tol = maxOf(2.8f, minOf(24f, ref.fontSizePt, item.second.fontSizePt) * 0.45f)
                 if (abs(item.second.baselineY - ref.baselineY) <= tol) {
                     rows[rIdx].add(item)
                     placed = true
@@ -360,6 +360,9 @@ class BoilerplateStripper {
     private fun normalizeTemplate(text: String): String {
         return text.lowercase()
             .replace(Regex("\\d+"), "#")
+            // Front matter often numbers pages with roman numerals ("ii", "iii") in the same running footer
+            .replace(TRAILING_ROMAN_PAGE_REGEX, "#")
+            .replace(LEADING_ROMAN_PAGE_REGEX, "#")
             .replace(Regex("\\s+"), " ")
             .trim()
     }
@@ -379,5 +382,7 @@ class BoilerplateStripper {
         private const val FONT_SAMPLE_PAGES = 6
         private val PAGE_NUMBER_REGEX = Regex("^(?:\\d{1,4}|[ivxlcdmIVXLCDM]{1,6}|[pP]\\.?\\s*\\d{1,4}|-\\s*\\d{1,4}\\s*-)$")
         private val NUMERIC_LINE_NO_REGEX = Regex("^\\d{1,4}$")
+        private val TRAILING_ROMAN_PAGE_REGEX = Regex("(?<=\\s)[ivxlcdm]{1,7}\\s*$")
+        private val LEADING_ROMAN_PAGE_REGEX = Regex("^\\s*[ivxlcdm]{1,7}(?=\\s)")
     }
 }

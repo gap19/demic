@@ -5,6 +5,7 @@
     <!-- Library -->
     <string name="library_search_hint">Search by title or author</string>
     <string name="library_import_button">Import PDF or EPUB</string>
+    <string name="library_import_queue_add_button">Add to queue</string>
     <string name="library_empty_title">Your offline academic library is empty</string>
     <string name="library_empty_body">Import a scientific PDF or EPUB stored on this device. All layout segmentation, reflow, and reading occur locally with no network access.</string>
     <string name="library_load_sample">Load demonstration article</string>
@@ -19,11 +20,42 @@
     <string name="library_columns_format" tools:ignore="PluralsCandidate">%1$d col.</string>
     <string name="library_progress_format">%1$d%% read</string>
     <string name="library_importing_title">Processing document locally</string>
+    <string name="library_importing_queue_title">Converting queue (%1$d of %2$d)</string>
+    <plurals name="library_importing_queue_remaining">
+        <item quantity="one">%1$d waiting in queue</item>
+        <item quantity="other">%1$d waiting in queue</item>
+    </plurals>
     <string name="library_importing_progress">%1$d%% complete</string>
+    <string name="library_cancel_queue">Cancel queue</string>
+    <plurals name="library_import_queue_partial_error">
+        <item quantity="one">%1$d file could not be processed (%2$s).</item>
+        <item quantity="other">%1$d files could not be processed (%2$s).</item>
+    </plurals>
     <string name="library_delete_title">Remove document</string>
     <string name="library_delete_message">Remove \"%1$s\" and its local annotations from the Demic library? Your original file outside the app remains untouched.</string>
+    <plurals name="library_delete_batch_title">
+        <item quantity="one">Remove %1$d document</item>
+        <item quantity="other">Remove %1$d documents</item>
+    </plurals>
+    <plurals name="library_delete_batch_message">
+        <item quantity="one">Remove %1$d selected document and its local annotations from the Demic library? Your original file outside the app remains untouched.</item>
+        <item quantity="other">Remove %1$d selected documents and their local annotations from the Demic library? Your original files outside the app remain untouched.</item>
+    </plurals>
+    <string name="library_select_mode_action">Select multiple</string>
+    <string name="library_select_prompt">Select documents</string>
+    <plurals name="library_selected_count">
+        <item quantity="one">%1$d selected</item>
+        <item quantity="other">%1$d selected</item>
+    </plurals>
+    <string name="library_select_all_tab">Select all</string>
+    <string name="library_deselect_all_tab">Clear tab</string>
+    <plurals name="library_delete_selected_button">
+        <item quantity="one">Remove (%1$d)</item>
+        <item quantity="other">Remove (%1$d)</item>
+    </plurals>
     <string name="library_mark_completed">Mark as completed</string>
     <string name="library_mark_reading">Mark as reading</string>
+    <string name="library_mark_unread">Mark as to read</string>
     <string name="library_reprocess_as_article">Reprocess as journal article</string>
     <string name="library_reprocess_as_dissertation">Reprocess as dissertation / free text</string>
     <string name="library_profile_badge_article">Article</string>
@@ -75,6 +107,7 @@
     <string name="reader_footer_section_format">Section %1$d/%2$d</string>
     <string name="reader_load_error">This document could not be opened from the local cache.</string>
     <string name="reader_reprocess">Process again</string>
+    <string name="reader_conversion_progress">Updating this document\'s conversion… %1$d%%</string>
     <string name="reader_scanned_notice">This PDF appears to contain only scanned images without selectable text, so it is displayed in its original layout.</string>
 
     <!-- Appearance Sheet -->

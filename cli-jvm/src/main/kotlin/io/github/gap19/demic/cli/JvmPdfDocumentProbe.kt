@@ -189,9 +189,17 @@ class JvmPdfDocumentProbe(private val pdfFile: File) : PdfDocumentProbe {
                 val angleRad = atan2(matrix.shearY.toDouble(), matrix.scaleX.toDouble())
                 val angleDeg = Math.toDegrees(angleRad).toFloat()
 
-                val rawFontPt = maxOf(text.fontSizeInPt, abs(text.xScale))
-                val fontPt = rawFontPt.takeIf { it > 0.5f && it < 120f } ?: text.heightDir.coerceIn(4f, 72f)
-                val h = text.heightDir.takeIf { it > 0.5f } ?: fontPt
+                // PDFBox's fontSizeInPt omits the page CTM, inflating font sizes 4x-10x on Word/GDI scaled-CTM PDFs;
+                // yScale/xScale come from textRenderingMatrix (Tf * Tm * CTM) and give true user-space points.
+                val renderedScale = abs(text.yScale).takeIf { it > 0.5f && it < 120f }
+                    ?: abs(text.xScale).takeIf { it > 0.5f && it < 120f }
+                val fontPt = when {
+                    renderedScale != null && (renderedScale >= 2.0f || text.heightDir <= 2.0f) -> renderedScale
+                    text.heightDir in 2.0f..90f -> (text.heightDir * 1.35f).coerceIn(4f, 96f)
+                    text.fontSizeInPt in 2.0f..96f -> text.fontSizeInPt
+                    else -> (renderedScale ?: text.heightDir).coerceIn(4f, 72f)
+                }
+                val h = text.heightDir.takeIf { it in 0.5f..(fontPt * 1.8f) } ?: fontPt
                 val w = text.widthDirAdj.coerceAtLeast(0.5f)
                 val baseline = text.yDirAdj
                 val topY = (baseline - h).coerceAtLeast(0f)

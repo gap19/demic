@@ -5,6 +5,7 @@
     <!-- Biblioteca -->
     <string name="library_search_hint">Pesquisar por título ou autoria</string>
     <string name="library_import_button">Importar PDF ou EPUB</string>
+    <string name="library_import_queue_add_button">Adicionar à fila</string>
     <string name="library_empty_title">Sua biblioteca acadêmica offline está vazia</string>
     <string name="library_empty_body">Importe um artigo científico em PDF ou EPUB armazenado neste dispositivo. Toda a análise de layout, o refluxo tipográfico e a leitura ocorrem localmente, sem acesso à rede.</string>
     <string name="library_load_sample">Carregar artigo de demonstração</string>
@@ -20,11 +21,48 @@
     <string name="library_columns_format" tools:ignore="PluralsCandidate">%1$d col.</string>
     <string name="library_progress_format">%1$d%% lido</string>
     <string name="library_importing_title">Processando documento localmente</string>
+    <string name="library_importing_queue_title">Convertendo fila (%1$d de %2$d)</string>
+    <plurals name="library_importing_queue_remaining">
+        <item quantity="one">%1$d aguardando na fila</item>
+        <item quantity="many">%1$d aguardando na fila</item>
+        <item quantity="other">%1$d aguardando na fila</item>
+    </plurals>
     <string name="library_importing_progress">%1$d%% concluído</string>
+    <string name="library_cancel_queue">Cancelar fila</string>
+    <plurals name="library_import_queue_partial_error">
+        <item quantity="one">%1$d arquivo não pôde ser processado (%2$s).</item>
+        <item quantity="many">%1$d arquivos não puderam ser processados (%2$s).</item>
+        <item quantity="other">%1$d arquivos não puderam ser processados (%2$s).</item>
+    </plurals>
     <string name="library_delete_title">Remover documento</string>
     <string name="library_delete_message">Deseja remover \"%1$s\" e suas anotações locais da biblioteca do Demic? O arquivo original armazenado fora do aplicativo permanecerá intacto.</string>
+    <plurals name="library_delete_batch_title">
+        <item quantity="one">Remover %1$d documento</item>
+        <item quantity="many">Remover %1$d documentos</item>
+        <item quantity="other">Remover %1$d documentos</item>
+    </plurals>
+    <plurals name="library_delete_batch_message">
+        <item quantity="one">Deseja remover %1$d documento selecionado e suas anotações locais da biblioteca do Demic? O arquivo original armazenado fora do aplicativo permanecerá intacto.</item>
+        <item quantity="many">Deseja remover %1$d documentos selecionados e suas anotações locais da biblioteca do Demic? Os arquivos originais armazenados fora do aplicativo permanecerão intactos.</item>
+        <item quantity="other">Deseja remover %1$d documentos selecionados e suas anotações locais da biblioteca do Demic? Os arquivos originais armazenados fora do aplicativo permanecerão intactos.</item>
+    </plurals>
+    <string name="library_select_mode_action">Selecionar vários</string>
+    <string name="library_select_prompt">Selecionar documentos</string>
+    <plurals name="library_selected_count">
+        <item quantity="one">%1$d selecionado</item>
+        <item quantity="many">%1$d selecionados</item>
+        <item quantity="other">%1$d selecionados</item>
+    </plurals>
+    <string name="library_select_all_tab">Selecionar todos</string>
+    <string name="library_deselect_all_tab">Desmarcar aba</string>
+    <plurals name="library_delete_selected_button">
+        <item quantity="one">Remover (%1$d)</item>
+        <item quantity="many">Remover (%1$d)</item>
+        <item quantity="other">Remover (%1$d)</item>
+    </plurals>
     <string name="library_mark_completed">Marcar como concluído</string>
     <string name="library_mark_reading">Marcar em leitura</string>
+    <string name="library_mark_unread">Marcar para ler</string>
     <string name="library_reprocess_as_article">Reprocessar como artigo científico</string>
     <string name="library_reprocess_as_dissertation">Reprocessar como dissertação / texto livre</string>
     <string name="library_profile_badge_article">Artigo</string>
@@ -76,6 +114,7 @@
     <string name="reader_footer_section_format">Seção %1$d/%2$d</string>
     <string name="reader_load_error">Não foi possível abrir este documento a partir do armazenamento local.</string>
     <string name="reader_reprocess">Processar novamente</string>
+    <string name="reader_conversion_progress">Atualizando a conversão deste documento… %1$d%%</string>
     <string name="reader_scanned_notice">Este PDF aparenta conter apenas imagens digitalizadas, sem texto selecionável; por isso, é exibido em seu leiaute original.</string>
 
     <!-- Painel de Aparência -->

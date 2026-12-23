@@ -365,6 +365,7 @@ class AcademicReflowEngine(
         val detectedColumns = if (twoColumnPages * 2 >= totalPages.coerceAtLeast(1)) 2 else 1
 
         val manifest = DemicManifest(
+            version = DemicManifest.CURRENT_VERSION,
             documentId = documentId,
             title = metadata.title,
             authors = metadata.authors,
@@ -514,8 +515,10 @@ class AcademicReflowEngine(
         for (block in blocks) {
             if (block is ReflowBlock.Paragraph && lastParagraphIdx >= 0) {
                 val prev = out[lastParagraphIdx] as ReflowBlock.Paragraph
+                // Same-page continuation is only plausible when a float (figure/table/equation) interrupted the paragraph
+                val samePageAcrossFloat = prev.sourcePage == block.sourcePage && lastParagraphIdx < out.lastIndex
                 if (onlyFloatsOrFootnotesSince(lastParagraphIdx) &&
-                    prev.sourcePage + 1 == block.sourcePage &&
+                    (prev.sourcePage + 1 == block.sourcePage || samePageAcrossFloat) &&
                     !prev.isAbstract &&
                     !block.isAbstract
                 ) {
@@ -526,7 +529,9 @@ class AcademicReflowEngine(
                         !prevText.endsWith(".") && !prevText.endsWith("?") &&
                         !prevText.endsWith("!") && !prevText.endsWith(":") && !prevText.endsWith(";")
                     val curStartsCitation = PAREN_OR_BRACKET_CITATION_START_REGEX.containsMatchIn(curText)
-                    val curContinues = curText.firstOrNull()?.isLowerCase() == true || (prevNoSentenceEnd && curStartsCitation)
+                    val curStartsAssetRefTail = ASSET_REF_TAIL_START_REGEX.containsMatchIn(curText)
+                    val curContinues = curText.firstOrNull()?.isLowerCase() == true ||
+                        (prevNoSentenceEnd && (curStartsCitation || curStartsAssetRefTail))
                     if (prevIncomplete && curContinues) {
                         out[lastParagraphIdx] = prev.copy(spans = mergeCrossPageSpans(prev.spans, block.spans, prevText, curText))
                         continue
@@ -669,5 +674,7 @@ class AcademicReflowEngine(
         private const val METADATA_PAGES = 8
         private const val MAX_CLASSIFIER_SAMPLES = 20
         private val PAREN_OR_BRACKET_CITATION_START_REGEX = Regex("^(?:\\(\\s*(?:[A-Z\u00c0-\u00dd][A-Za-z\u00c0-\u00ff'-]*.*?(?:19|20)\\d{2}|\\d{1,3})|\\[\\s*(?:[A-Z\u00c0-\u00dd]|\\d{1,3}))")
+        /** A wrapped in-text reference such as "Table 7)." or "Figure 3, which ..." continues the sentence. */
+        private val ASSET_REF_TAIL_START_REGEX = Regex("^(?:Table|Tabela|Figure|Figura|Fig\\.|Quadro|Chart|Gr[aá]fico)\\s*\\d+[a-z]?\\s*[),;]")
     }
 }

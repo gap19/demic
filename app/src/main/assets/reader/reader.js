@@ -13,6 +13,8 @@
     touchStartX: 0,
     touchStartY: 0,
     touchStartTime: 0,
+    touchTableWrap: null,
+    touchTableStartScrollLeft: 0,
     pinchStartDist: 0,
     pinchAccumDelta: 0,
     isTouching: false,
@@ -419,12 +421,18 @@
     if (end <= start) return null;
     const text = blockText.substring(start, end);
     if (!text) return null;
+    const rect = range.getBoundingClientRect();
+    const vh = Math.max(1, window.innerHeight || 640);
+    const topRatio = Math.max(0, Math.min(1, rect.top / vh));
+    const bottomRatio = Math.max(0, Math.min(1, rect.bottom / vh));
     return {
       anchorId: meta.anchorId,
       pdfPage: meta.pdfPage,
       text: text,
       start: start,
-      end: end
+      end: end,
+      topRatio: topRatio,
+      bottomRatio: bottomRatio
     };
   }
 
@@ -467,7 +475,7 @@
       if (sig === state.lastDictSignature) return;
       state.lastDictSignature = sig;
       if (b && b.onWordSelectedForDictionary) {
-        b.onWordSelectedForDictionary(info.anchorId, info.pdfPage, info.text, info.start, info.end);
+        b.onWordSelectedForDictionary(info.anchorId, info.pdfPage, info.text, info.start, info.end, info.topRatio, info.bottomRatio);
       }
     }, 240);
   }
@@ -547,6 +555,8 @@
       state.touchStartX = ev.touches[0].clientX;
       state.touchStartY = ev.touches[0].clientY;
       state.touchStartTime = Date.now();
+      state.touchTableWrap = ev.target && ev.target.closest ? ev.target.closest('.table-scroll-wrap') : null;
+      state.touchTableStartScrollLeft = state.touchTableWrap ? state.touchTableWrap.scrollLeft : 0;
     }
   }, { passive: true });
 
@@ -563,6 +573,17 @@
     }
   }, { passive: true });
 
+  function didTableConsumeHorizontalSwipe(dx) {
+    const wrap = state.touchTableWrap;
+    if (!wrap) return false;
+    const maxScroll = wrap.scrollWidth - wrap.clientWidth;
+    if (maxScroll <= 4) return false;
+    if (Math.abs(wrap.scrollLeft - state.touchTableStartScrollLeft) > 3) return true;
+    if (dx < 0 && wrap.scrollLeft < maxScroll - 3) return true;
+    if (dx > 0 && wrap.scrollLeft > 3) return true;
+    return false;
+  }
+
   viewport.addEventListener('touchend', function (ev) {
     if (ev.touches.length === 0) {
       state.isTouching = false;
@@ -570,18 +591,23 @@
     }
     if (state.pinchStartDist > 0 && ev.touches.length < 2) {
       state.pinchStartDist = 0;
+      state.touchTableWrap = null;
       return;
     }
     if (ev.changedTouches.length !== 1) return;
-    if (hasActiveSelection()) return;
-    if (ev.target.closest('.table-scroll-wrap')) return;
+    if (hasActiveSelection()) {
+      state.touchTableWrap = null;
+      return;
+    }
 
     const t = ev.changedTouches[0];
     const dx = t.clientX - state.touchStartX;
     const dy = t.clientY - state.touchStartY;
     const dt = Date.now() - state.touchStartTime;
+    const tableConsumed = didTableConsumeHorizontalSwipe(dx);
+    state.touchTableWrap = null;
 
-    if (state.mode === 'paginated' && Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 650) {
+    if (state.mode === 'paginated' && !tableConsumed && Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 650) {
       goToPage(state.currentPage + (dx < 0 ? 1 : -1), true);
       return;
     }
@@ -600,6 +626,7 @@
 
   viewport.addEventListener('touchcancel', function () {
     state.isTouching = false;
+    state.touchTableWrap = null;
     scheduleAutoDictionaryCheck();
   }, { passive: true });
 

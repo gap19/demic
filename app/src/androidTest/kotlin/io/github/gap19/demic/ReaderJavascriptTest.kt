@@ -111,6 +111,35 @@ class ReaderJavascriptTest {
         assertEquals(1, bridge.search.get()?.second)
     }
 
+    @Test
+    fun fullPageStructuredTableFragmentsAcrossPaginatedPagesAndTurnsCleanly() {
+        val tableHtml = buildString {
+            append("<article class=\"demic-chapter\" lang=\"en\" data-chapter=\"0\">")
+            append("<figure id=\"tbl1\" class=\"academic-table\" data-anchor=\"tbl1\" data-pdf-page=\"5\">")
+            append("<figcaption class=\"table-caption\">Table 1. Multi-row full-page table</figcaption>")
+            append("<div class=\"table-scroll-wrap\"><table class=\"reflow-table\">")
+            append("<colgroup><col style=\"width:22%;\" /><col style=\"width:44%;\" /><col style=\"width:12%;\" /><col style=\"width:22%;\" /></colgroup>")
+            append("<thead><tr><th>Author</th><th>Title</th><th>Year</th><th>Source</th></tr></thead><tbody>")
+            for (r in 1..40) {
+                append("<tr><td>Author $r</td><td>Systematic mapping of interorganizational systems study $r</td><td>${1985 + r}</td><td>IEEEXplore</td></tr>")
+            }
+            append("</tbody></table></div></figure></article>")
+        }
+        val prefs = JSONObject().apply {
+            put("theme", "cream"); put("font", "literata"); put("mode", "paginated")
+            put("fontSizeSp", 18); put("lineHeight", 1.58); put("marginDp", 18)
+            put("justify", true); put("harmonizeFigures", true)
+        }
+        bridge.viewport.set(null)
+        js("window.DemicReader.loadChapter(${JSONObject.quote(tableHtml)}, 500, 0, '', 0, '[]', $prefs, '', 'none');")
+        val initial = awaitViewport { it.total >= 2 }
+        assertEquals(0, initial.page)
+
+        js("window.DemicReader.nextPage();")
+        val afterNext = awaitViewport { it.page == 1 }
+        assertEquals(1, afterNext.page)
+    }
+
     private fun loadChapter(anchor: String, charOffset: Int) {
         val html = buildString {
             append("<article class=\"demic-chapter\" lang=\"en\" data-chapter=\"0\">")

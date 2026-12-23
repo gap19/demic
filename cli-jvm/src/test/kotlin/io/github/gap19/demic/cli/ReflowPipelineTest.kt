@@ -262,4 +262,176 @@ class ReflowPipelineTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun wordScaledCtmPdfAndFullPageAndContinuationGridTablesReflowWithoutLineInterleaving() {
+        val tmpDir = Files.createTempDirectory("demic_test_word_ctm").toFile()
+        try {
+            val pdfFile = File(tmpDir, "relate_dia_repro.pdf")
+            PDDocument().use { doc ->
+                // Page 1: Word/GDI 300-DPI scaled CTM (0.24x) where 10.5pt text is emitted with Tf = 43.75
+                // (so PDFBox fontSizeInPt == 44 while rendered yScale == 10.5pt)
+                val p1 = PDPage(PDRectangle.A4)
+                doc.addPage(p1)
+                PDPageContentStream(doc, p1).use { cs ->
+                    cs.transform(org.apache.pdfbox.util.Matrix(0.24f, 0f, 0f, 0.24f, 0f, 0f))
+                    fun writeScaled(font: PDType1Font, ptSize: Float, xPt: Float, yPt: Float, text: String) {
+                        cs.beginText()
+                        cs.setFont(font, ptSize / 0.24f)
+                        cs.newLineAtOffset(xPt / 0.24f, yPt / 0.24f)
+                        cs.showText(text)
+                        cs.endText()
+                    }
+                    writeScaled(PDType1Font.HELVETICA_BOLD, 16f, 72f, 760f, "Interorganizational Information Systems: Systematic")
+                    writeScaled(PDType1Font.HELVETICA_BOLD, 16f, 72f, 740f, "Literature Mapping Protocol")
+                    writeScaled(PDType1Font.HELVETICA, 11f, 72f, 716f, "Bruna Diirr, Gleison Santos")
+
+                    writeScaled(PDType1Font.HELVETICA_BOLD, 13f, 72f, 675f, "1 Introduction")
+                    writeScaled(PDType1Font.TIMES_ROMAN, 10.5f, 86f, 648f, "The PICO approach (Pai et al. 2004) helped the search string creation as it")
+                    writeScaled(PDType1Font.TIMES_ROMAN, 10.5f, 72f, 633.5f, "suggests structuring the research question into:")
+
+                    writeScaled(PDType1Font.TIMES_ROMAN, 10.5f, 86f, 610f, "- Population - the observed group (research, projects, initiatives and discussions in")
+                    writeScaled(PDType1Font.TIMES_ROMAN, 10.5f, 96f, 595.5f, "interorganizational relationships management);")
+                    writeScaled(PDType1Font.TIMES_ROMAN, 10.5f, 86f, 577f, "- Intervention - what is going to be observed in the planned SLM (proposals in in-")
+                    writeScaled(PDType1Font.TIMES_ROMAN, 10.5f, 96f, 562.5f, "formation systems);")
+
+                    writeScaled(PDType1Font.TIMES_ROMAN, 10.5f, 86f, 530f, "After planning, the search string was run in search engines. The retrieved papers")
+                    writeScaled(PDType1Font.TIMES_ROMAN, 10.5f, 72f, 515.5f, "were imported to JabRef, a reference manager tool that helped the filtering process:")
+                    writeScaled(PDType1Font.TIMES_ROMAN, 10.5f, 72f, 501.0f, "duplicates elimination since studies may be indexed by different search engines; title and")
+                    writeScaled(PDType1Font.TIMES_ROMAN, 10.5f, 72f, 486.5f, "abstract filter, which excluded studies that clearly dealt with irrelevant topics.")
+                }
+
+                // Page 2: Full-page captioned Word grid table (>65% page height) with cell-by-cell border segments
+                val p2 = PDPage(PDRectangle.A4)
+                doc.addPage(p2)
+                PDPageContentStream(doc, p2).use { cs ->
+                    fun write(font: PDType1Font, size: Float, x: Float, y: Float, text: String) {
+                        cs.beginText()
+                        cs.setFont(font, size)
+                        cs.newLineAtOffset(x, y)
+                        cs.showText(text)
+                        cs.endText()
+                    }
+                    write(PDType1Font.HELVETICA_BOLD, 10f, 180f, 775f, "Table 2. List of non-available papers")
+
+                    val colXs = floatArrayOf(54f, 154f, 320f, 360f, 536f)
+                    val rowYs = floatArrayOf(758f, 736f, 668f, 598f, 528f, 458f, 388f, 318f, 248f, 178f, 110f)
+                    cs.setLineWidth(0.7f)
+                    // Emit cell-by-cell horizontal & vertical segments just like Word table borders
+                    for (r in rowYs.indices) {
+                        for (c in 0 until colXs.size - 1) {
+                            cs.moveTo(colXs[c], rowYs[r])
+                            cs.lineTo(colXs[c + 1], rowYs[r])
+                            cs.stroke()
+                        }
+                    }
+                    for (c in colXs.indices) {
+                        for (r in 0 until rowYs.size - 1) {
+                            cs.moveTo(colXs[c], rowYs[r + 1])
+                            cs.lineTo(colXs[c], rowYs[r])
+                            cs.stroke()
+                        }
+                    }
+                    // Running footer separator rule at bottom margin (must not be absorbed into table)
+                    cs.moveTo(54f, 52f); cs.lineTo(536f, 52f); cs.stroke()
+                    write(PDType1Font.TIMES_ITALIC, 8f, 54f, 40f, "RelaTe-DIA Technical Report")
+
+                    // Header row
+                    write(PDType1Font.HELVETICA_BOLD, 8.5f, 58f, 744f, "Author")
+                    write(PDType1Font.HELVETICA_BOLD, 8.5f, 158f, 744f, "Title")
+                    write(PDType1Font.HELVETICA_BOLD, 8.5f, 325f, 744f, "Year")
+                    write(PDType1Font.HELVETICA_BOLD, 8.5f, 364f, 744f, "Journal/Proceedings")
+
+                    for (r in 0 until rowYs.size - 2) {
+                        val top = rowYs[r + 1]
+                        write(PDType1Font.HELVETICA, 8.5f, 58f, top - 14f, "Skopinski, P. (${r + 1})")
+                        write(PDType1Font.HELVETICA, 8.5f, 158f, top - 14f, "Collaborative infor-")
+                        write(PDType1Font.HELVETICA, 8.5f, 158f, top - 26f, "mation systems study")
+                        write(PDType1Font.HELVETICA, 8.5f, 325f, top - 14f, "${2010 + r}")
+                        write(PDType1Font.HELVETICA, 8.5f, 364f, top - 14f, "International Confer-")
+                        write(PDType1Font.HELVETICA, 8.5f, 364f, top - 26f, "ence on Systems")
+                    }
+                }
+
+                // Page 3: Uncaptioned continuation grid table
+                val p3 = PDPage(PDRectangle.A4)
+                doc.addPage(p3)
+                PDPageContentStream(doc, p3).use { cs ->
+                    fun write(font: PDType1Font, size: Float, x: Float, y: Float, text: String) {
+                        cs.beginText()
+                        cs.setFont(font, size)
+                        cs.newLineAtOffset(x, y)
+                        cs.showText(text)
+                        cs.endText()
+                    }
+                    val colXs = floatArrayOf(54f, 154f, 320f, 360f, 536f)
+                    val rowYs = floatArrayOf(770f, 748f, 690f, 632f)
+                    cs.setLineWidth(0.7f)
+                    for (y in rowYs) {
+                        cs.moveTo(colXs.first(), y); cs.lineTo(colXs.last(), y); cs.stroke()
+                    }
+                    for (x in colXs) {
+                        cs.moveTo(x, rowYs.last()); cs.lineTo(x, rowYs.first()); cs.stroke()
+                    }
+                    write(PDType1Font.HELVETICA_BOLD, 8.5f, 58f, 756f, "Author")
+                    write(PDType1Font.HELVETICA_BOLD, 8.5f, 158f, 756f, "Title")
+                    write(PDType1Font.HELVETICA_BOLD, 8.5f, 325f, 756f, "Year")
+                    write(PDType1Font.HELVETICA_BOLD, 8.5f, 364f, 756f, "Journal/Proceedings")
+
+                    write(PDType1Font.HELVETICA, 8.5f, 58f, 734f, "Diirr, B.")
+                    write(PDType1Font.HELVETICA, 8.5f, 158f, 734f, "Interorganizational map-")
+                    write(PDType1Font.HELVETICA, 8.5f, 158f, 722f, "ping protocol")
+                    write(PDType1Font.HELVETICA, 8.5f, 325f, 734f, "2019")
+                    write(PDType1Font.HELVETICA, 8.5f, 364f, 734f, "RelaTe-DIA UNIRIO")
+
+                    write(PDType1Font.HELVETICA, 8.5f, 58f, 676f, "Santos, G.")
+                    write(PDType1Font.HELVETICA, 8.5f, 158f, 676f, "Systematic literature")
+                    write(PDType1Font.HELVETICA, 8.5f, 158f, 664f, "evaluation")
+                    write(PDType1Font.HELVETICA, 8.5f, 325f, 676f, "2018")
+                    write(PDType1Font.HELVETICA, 8.5f, 364f, 676f, "SBQS Proceedings")
+                }
+                doc.save(pdfFile)
+            }
+
+            val cacheDir = File(tmpDir, "cache")
+            JvmPdfDocumentProbe(pdfFile).use { probe ->
+                val result = AcademicReflowEngine().processToCacheDir(
+                    probe = probe,
+                    documentId = "word_ctm_test",
+                    fallbackFileName = pdfFile.name,
+                    outputDir = cacheDir
+                )
+                val html = dirAllHtml(cacheDir)
+                assertEquals(2, result.manifest.version)
+                assertEquals("Bruna Diirr, Gleison Santos", result.manifest.authors)
+                // 1. Consecutive lines in scaled-CTM Word PDF must NEVER interleave
+                assertTrue(
+                    "Dehyphenated bullet prose must stay intact without line interleaving: $html",
+                    html.contains("proposals in information systems")
+                )
+                assertTrue(
+                    "Adjacent paragraph lines must merge sequentially without character scrambling: $html",
+                    html.contains("After planning, the search string was run in search engines. The retrieved papers were imported to JabRef")
+                )
+                // 2. Full-page captioned Table 2 AND uncaptioned continuation table on Page 3 must both become structured HTML tables
+                assertEquals("Both captioned full-page table and uncaptioned continuation table must be extracted", 2, result.manifest.tables.size)
+                assertTrue("All tables must have structured HTML", result.manifest.tables.all { it.hasStructuredHtml })
+                assertTrue("Proportional <colgroup> must be emitted for structured tables", html.contains("<colgroup>"))
+                assertTrue(
+                    "Wrapped hyphenated words inside grid cells must join into a single clean cell: $html",
+                    html.contains("<td>Collaborative information systems study</td>") &&
+                        html.contains("<td>International Conference on Systems</td>") &&
+                        html.contains("<td>Interorganizational mapping protocol</td>")
+                )
+            }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    private fun dirAllHtml(cacheDir: File): String =
+        cacheDir.listFiles().orEmpty()
+            .filter { it.name.startsWith("chapter_") && it.name.endsWith(".html") }
+            .sortedBy { it.name }
+            .joinToString("\n") { it.readText(Charsets.UTF_8) }
 }

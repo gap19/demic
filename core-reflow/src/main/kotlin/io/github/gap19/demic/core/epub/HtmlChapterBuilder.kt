@@ -128,7 +128,10 @@ class HtmlChapterBuilder {
                         sb.append("<figcaption class=\"table-caption\">").append(escapeHtml(block.caption)).append("</figcaption>")
                     }
                     if (hasStructured) {
-                        sb.append("<div class=\"table-scroll-wrap\"><table class=\"reflow-table\"><thead><tr>")
+                        val wrapClass = if (block.headers.size > 7) "table-scroll-wrap table-scroll-wrap--wide" else "table-scroll-wrap"
+                        sb.append("<div class=\"").append(wrapClass).append("\"><table class=\"reflow-table\">")
+                        appendColGroup(sb, block.headers, block.rows)
+                        sb.append("<thead><tr>")
                         for (h in block.headers) {
                             sb.append("<th>").append(escapeHtml(h)).append("</th>")
                         }
@@ -192,6 +195,57 @@ $bodyFragment
 </body>
 </html>
 """
+    }
+
+    private fun appendColGroup(sb: StringBuilder, headers: List<String>, rows: List<List<String>>) {
+        val colCount = headers.size
+        if (colCount !in 2..7) return
+        val weights = FloatArray(colCount)
+        for (c in 0 until colCount) {
+            val lengths = ArrayList<Int>(rows.size + 1)
+            lengths.add(headers[c].trim().length.coerceAtLeast(3))
+            for (row in rows) {
+                val cellLen = row.getOrNull(c)?.trim()?.length ?: 0
+                if (cellLen > 0) lengths.add(cellLen)
+            }
+            lengths.sort()
+            val p75 = lengths[((lengths.size - 1) * 0.75f).toInt()].toFloat()
+            // Square-root damping prevents huge Title/Abstract columns from starving compact Year/Criteria columns
+            weights[c] = kotlin.math.sqrt(p75.coerceIn(3f, 160f))
+        }
+        val minPct = when {
+            colCount <= 3 -> 14f
+            colCount == 4 -> 11f
+            colCount == 5 -> 9.5f
+            else -> 8.5f
+        }
+        val sum = weights.sum().coerceAtLeast(1f)
+        val pcts = FloatArray(colCount) { (weights[it] / sum) * 100f }
+        var deficit = 0f
+        var surplusTotal = 0f
+        for (c in 0 until colCount) {
+            if (pcts[c] < minPct) {
+                deficit += (minPct - pcts[c])
+                pcts[c] = minPct
+            } else {
+                surplusTotal += (pcts[c] - minPct)
+            }
+        }
+        if (deficit > 0f && surplusTotal > 0.1f) {
+            for (c in 0 until colCount) {
+                if (pcts[c] > minPct) {
+                    val share = (pcts[c] - minPct) / surplusTotal
+                    pcts[c] = (pcts[c] - deficit * share).coerceAtLeast(minPct)
+                }
+            }
+        }
+        sb.append("<colgroup>")
+        for (c in 0 until colCount) {
+            sb.append("<col style=\"width:")
+                .append(String.format(java.util.Locale.ROOT, "%.1f", pcts[c]))
+                .append("%;\" />")
+        }
+        sb.append("</colgroup>")
     }
 
     private fun renderSpans(sb: StringBuilder, spans: List<InlineSpan>) {

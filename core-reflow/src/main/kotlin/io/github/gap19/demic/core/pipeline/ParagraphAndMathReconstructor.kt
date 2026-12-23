@@ -70,16 +70,30 @@ class ParagraphAndMathReconstructor {
         val visualsByAnchor = visuals.groupBy { it.anchorLineIndex }
         val emittedVisuals = mutableSetOf<Int>()
 
-        val isDissertationMode = profile == ResolvedDocumentProfile.DISSERTATION
-        val effectiveLeading = if (isDissertationMode) {
-            estimatePageLineLeading(lines, bodyFontSize, consumedByVisual)
-                ?: docTypicalLeadingPt.takeIf { it > 0f }
-                ?: (bodyFontSize * 1.35f)
+        val activeProseFonts = lines.indices
+            .asSequence()
+            .filter { it !in consumedByVisual && lines[it].text.trim().length >= 20 }
+            .map { lines[it].medianFontSize }
+            .filter { it in 6f..22f }
+            .sorted()
+            .toList()
+        val effectiveBodyFont = if (activeProseFonts.size >= 3) {
+            activeProseFonts[activeProseFonts.size / 2]
         } else {
-            bodyFontSize * 1.22f
+            bodyFontSize
+        }
+
+        val isDissertationMode = profile == ResolvedDocumentProfile.DISSERTATION
+        val measuredLeading = estimatePageLineLeading(lines, effectiveBodyFont, consumedByVisual)
+        val effectiveLeading = if (isDissertationMode) {
+            measuredLeading
+                ?: docTypicalLeadingPt.takeIf { it > 0f }
+                ?: (effectiveBodyFont * 1.35f)
+        } else {
+            measuredLeading ?: (effectiveBodyFont * 1.24f)
         }
         val isRaggedRightPage = isDissertationMode && detectRaggedRightAlignment(lines, consumedByVisual)
-        val isTocOrListPage = isDissertationMode && detectTocOrListPage(lines, consumedByVisual)
+        val isTocOrListPage = detectTocOrListPage(lines, consumedByVisual, strictTitleOrLeadersOnly = !isDissertationMode)
         val footnoteLineIndices = if (isDissertationMode && !isTocOrListPage && !inReferencesInitially) {
             detectFootnoteZone(lines, layout, pageGraphics, bodyFontSize, consumedByVisual)
         } else {
@@ -146,17 +160,23 @@ class ParagraphAndMathReconstructor {
                 i++
                 continue
             }
+            // Typed separators ("__________") drawn with underscores instead of a vector rule carry no content
+            if (TEXT_SEPARATOR_LINE_REGEX.matches(trimmed)) {
+                flushParagraph()
+                i++
+                continue
+            }
 
             // 1. Check Display Equation block (only outside references and ToC pages)
-            if (!inReferences && !isTocOrListPage && isDisplayEquationLine(line, lines, i, bodyFontSize, consumedByVisual)) {
+            if (!inReferences && !isTocOrListPage && isDisplayEquationLine(line, lines, i, effectiveBodyFont, consumedByVisual)) {
                 flushParagraph()
                 val eqLines = mutableListOf(line)
                 var j = i + 1
                 while (j < lines.size && j !in consumedByVisual && j !in footnoteLineIndices && eqLines.size < 4) {
                     val next = lines[j]
                     val sameCol = next.columnIndex == line.columnIndex
-                    val closeY = (next.y0 - eqLines.last().y1) <= maxOf(bodyFontSize * 1.15f, effectiveLeading * 0.95f)
-                    if (sameCol && closeY && isDisplayEquationContinuation(next, bodyFontSize)) {
+                    val closeY = (next.y0 - eqLines.last().y1) <= maxOf(effectiveBodyFont * 1.15f, effectiveLeading * 0.95f)
+                    if (sameCol && closeY && isDisplayEquationContinuation(next, effectiveBodyFont)) {
                         eqLines.add(next)
                         j++
                     } else {
@@ -180,7 +200,7 @@ class ParagraphAndMathReconstructor {
                 line = line,
                 lines = lines,
                 index = i,
-                bodyFont = bodyFontSize,
+                bodyFont = effectiveBodyFont,
                 inReferences = inReferences,
                 isDissertationMode = isDissertationMode,
                 isTocOrListPage = isTocOrListPage
@@ -188,7 +208,7 @@ class ParagraphAndMathReconstructor {
             if (headingLevel != null) {
                 flushParagraph()
                 val excluded = if (footnoteLineIndices.isEmpty()) consumedByVisual else (consumedByVisual + footnoteLineIndices)
-                val headingText = collectHeadingText(lines, i, bodyFontSize, excluded, isTocOrListPage)
+                val headingText = collectHeadingText(lines, i, effectiveBodyFont, excluded, isTocOrListPage)
                 val isRefHeading = !isTocOrListPage && isReferencesHeading(headingText.first)
                 if (isRefHeading) {
                     inReferences = true
@@ -210,7 +230,11 @@ class ParagraphAndMathReconstructor {
             }
 
             // 3. Check Academic Blockquote (ABNT 4 cm direct quotation or multi-line indented quote in dissertations/preprints)
-            if (isDissertationMode && !inReferences && !isTocOrListPage) {
+            val continuesBufferedParagraph = paraBuffer.isNotEmpty() && (
+                trimmed.first().isLowerCase() ||
+                    isBulletHangingContinuation(paraBuffer.last(), line, effectiveBodyFont)
+                )
+            if (isDissertationMode && !inReferences && !isTocOrListPage && !continuesBufferedParagraph) {
                 val quoteEnd = collectBlockQuoteEndIndex(lines, i, bodyFontSize, effectiveLeading, consumedByVisual, footnoteLineIndices)
                 if (quoteEnd > i) {
                     flushParagraph()
@@ -229,7 +253,7 @@ class ParagraphAndMathReconstructor {
                 shouldStartNewParagraph(
                     prev = paraBuffer.last(),
                     cur = line,
-                    bodyFont = bodyFontSize,
+                    bodyFont = effectiveBodyFont,
                     effectiveLeading = effectiveLeading,
                     inReferences = inReferences,
                     isDissertationMode = isDissertationMode,
@@ -303,7 +327,11 @@ class ParagraphAndMathReconstructor {
                 maxOf(effectiveLeading * 1.30f, bodyFont * 1.48f)
             }
         } else {
-            if (prevEndedHyphen) bodyFont * 2.1f else bodyFont * 1.65f
+            if (prevEndedHyphen) {
+                maxOf(effectiveLeading * 1.65f, bodyFont * 2.1f)
+            } else {
+                maxOf(effectiveLeading * 1.32f, bodyFont * 1.65f)
+            }
         }
         if (baselineGap > paragraphGapThreshold) return true
 
@@ -327,6 +355,9 @@ class ParagraphAndMathReconstructor {
         // Bullet or numbered list item
         if (BULLET_START_REGEX.containsMatchIn(curText)) return true
 
+        // Hanging-indent continuation of a bullet item ("• Population – ... in" / "   relationships ...")
+        if (isBulletHangingContinuation(prev, cur, bodyFont)) return false
+
         // First-line indentation in prose
         val indentDelta = cur.x0 - cur.columnLeftX
         val prevIndent = prev.x0 - prev.columnLeftX
@@ -343,6 +374,27 @@ class ParagraphAndMathReconstructor {
         }
 
         return false
+    }
+
+    private fun isBulletHangingContinuation(prev: TextLineSegment, cur: TextLineSegment, bodyFont: Float): Boolean {
+        if (cur.columnIndex != prev.columnIndex) return false
+        if (!BULLET_START_REGEX.containsMatchIn(prev.text.trim())) return false
+        if (BULLET_START_REGEX.containsMatchIn(cur.text.trim())) return false
+        val hangX = bulletTextStartX(prev) ?: return false
+        return abs(cur.x0 - hangX) <= maxOf(3.5f, bodyFont * 0.6f)
+    }
+
+    private fun bulletTextStartX(line: TextLineSegment): Float? {
+        val glyphs = line.glyphs.filter { it.unicode.isNotBlank() }
+        if (glyphs.size < 2) return null
+        val first = glyphs[0]
+        val markerEnd = when {
+            first.unicode.trim() in BULLET_MARKER_GLYPHS -> 0
+            // "(a)" / "a)" style markers spanning up to three glyphs
+            else -> (0 until minOf(3, glyphs.size - 1)).firstOrNull { glyphs[it].unicode.trim().endsWith(")") } ?: return null
+        }
+        val next = glyphs.getOrNull(markerEnd + 1) ?: return null
+        return next.x
     }
 
     private fun estimatePageLineLeading(
@@ -381,7 +433,11 @@ class ParagraphAndMathReconstructor {
         return nearRightEdge.toFloat() / bodyLines.size < 0.35f
     }
 
-    private fun detectTocOrListPage(lines: List<TextLineSegment>, consumed: Set<Int>): Boolean {
+    private fun detectTocOrListPage(
+        lines: List<TextLineSegment>,
+        consumed: Set<Int>,
+        strictTitleOrLeadersOnly: Boolean = false
+    ): Boolean {
         var leaderCount = 0
         var dotlessEntryCount = 0
         var activeLineCount = 0
@@ -397,6 +453,8 @@ class ParagraphAndMathReconstructor {
             if (DocumentLayoutClassifier.TOC_LEADER_REGEX.containsMatchIn(t)) {
                 leaderCount++
                 if (leaderCount >= 3) return true
+            } else if (strictTitleOrLeadersOnly) {
+                continue
             } else if (DOTLESS_TOC_ENTRY_REGEX.containsMatchIn(t) ||
                 (line.x1 >= line.columnRightX - 18f &&
                     DOTLESS_TOC_RIGHT_ALIGNED_REGEX.containsMatchIn(t) &&
@@ -449,6 +507,26 @@ class ParagraphAndMathReconstructor {
                     lines[idx].medianFontSize <= bodyFont * 0.94f
             }
             if (candidateIndices.isNotEmpty() && lines.indices.any { it !in consumed && lines[it].y1 < separatorRule.y0 }) {
+                return candidateIndices.toSet()
+            }
+        }
+
+        // 1b. Footnote separator typed as a run of underscores (common in Word documents)
+        val textSeparatorIdx = lines.indices.firstOrNull { idx ->
+            idx !in consumed &&
+                lines[idx].y0 >= layout.heightPt * 0.45f &&
+                lines[idx].x1 - lines[idx].x0 <= layout.widthPt * 0.62f &&
+                TEXT_SEPARATOR_LINE_REGEX.matches(lines[idx].text.trim())
+        }
+        if (textSeparatorIdx != null) {
+            val sepY = lines[textSeparatorIdx].y1
+            val candidateIndices = lines.indices.filter { idx ->
+                idx != textSeparatorIdx &&
+                    idx !in consumed &&
+                    lines[idx].y0 >= sepY - 1f &&
+                    lines[idx].medianFontSize <= bodyFont * 0.94f
+            }
+            if (candidateIndices.isNotEmpty() && lines.indices.any { it !in consumed && lines[it].y1 < lines[textSeparatorIdx].y0 }) {
                 return candidateIndices.toSet()
             }
         }
@@ -818,7 +896,8 @@ class ParagraphAndMathReconstructor {
             val span = when {
                 isSmall && baseDiff < -medFont * 0.13f -> InlineSpan.Superscript(ch)
                 isSmall && baseDiff > medFont * 0.10f -> InlineSpan.Subscript(ch)
-                g.isMathFont -> InlineSpan.MathVar(ch)
+                // Symbol-font bullets and dashes ("•", "–") are list markers, not math variables
+                g.isMathFont && ch.any { it.isLetterOrDigit() } -> InlineSpan.MathVar(ch)
                 g.isBold -> InlineSpan.Bold(ch)
                 g.isItalic -> InlineSpan.Italic(ch)
                 else -> InlineSpan.Plain(ch)
@@ -925,9 +1004,11 @@ class ParagraphAndMathReconstructor {
         private val EQ_NUMBER_TAIL_REGEX = Regex("\\((\\d+(?:\\.\\d+)?)\\)\\s*$")
         private val REFERENCE_START_REGEX = Regex("^(?:\\[\\d{1,3}\\]|\\d{1,3}\\.\\s+[A-Z\u00c0-\u00dd])")
         private val BULLET_START_REGEX = Regex("^(?:[\u2022\u25aa\u25cf\u25e6\\u2013]|\\([a-z0-9]\\)|[a-z]\\)\\s+)")
-        private val FOOTNOTE_ITEM_START_REGEX = Regex("^(\\d{1,3})\\s+[A-Z\u00c0-\u00dda-z\u00e0-\u00ff“\"'(]")
-        private val FOOTNOTE_MARKER_EXTRACT_REGEX = Regex("^(\\d{1,3})\\b")
+        private val BULLET_MARKER_GLYPHS = setOf("\u2022", "\u25aa", "\u25cf", "\u25e6", "\u2013", "-", "\u2014", "\u00b7")
+        private val FOOTNOTE_ITEM_START_REGEX = Regex("^(\\d{1,3}|[*†‡§])\\s+[A-Z\u00c0-\u00dda-z\u00e0-\u00ff“\"'(]")
+        private val FOOTNOTE_MARKER_EXTRACT_REGEX = Regex("^(\\d{1,3}|[*†‡§])(?:\\b|\\s)")
         private val MULTI_SPACE_REGEX = Regex(" {2,}")
+        private val TEXT_SEPARATOR_LINE_REGEX = Regex("^[_\u2014\u2015]{6,}$")
         private val LEADER_DOTS_RUN_REGEX = Regex("\\s*(?:\\.{3,}|(?:\\.\\s){3,})\\s*")
         private val TOC_TRAILING_PAGE_REGEX = Regex("(?:\\s+|\\.|·)(?:\\d{1,4}|[ivxlcdmIVXLCDM]{1,7})\\s*$")
         private val TOC_TRAILING_PAGE_ONLY_REGEX = Regex("^(?:\\d{1,4}|[ivxlcdmIVXLCDM]{1,7})$")

@@ -18,6 +18,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
 import java.io.File
@@ -25,12 +27,16 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.coroutineContext
 
 /** Import failure with a reason that the interface can translate for the reader. */
 class ImportFailure(val reason: Reason, cause: Throwable? = null) : Exception(reason.name, cause) {
     enum class Reason { ENCRYPTED, ACCESS_DENIED, UNREADABLE, TOO_LARGE, GENERIC }
 }
+
+/** The document was removed from the library before a queued operation on it could run. */
+class ArticleRemovedException(articleId: String) : Exception("Article $articleId was removed")
 
 class LibraryRepository(context: Context) {
 
@@ -121,6 +127,16 @@ class LibraryRepository(context: Context) {
         article: ArticleEntity,
         profile: ReflowProfile = ReflowProfile.fromKey(article.documentProfile),
         onProgress: (current: Int, total: Int) -> Unit
+    ): ArticleEntity = lockFor(article.id).withLock {
+        // Use the latest persisted state: reading progress may have advanced since the caller captured `article`
+        val current = withContext(Dispatchers.IO) { dao.getArticle(article.id) } ?: throw ArticleRemovedException(article.id)
+        reprocessLocked(current, profile, onProgress)
+    }
+
+    private suspend fun reprocessLocked(
+        article: ArticleEntity,
+        profile: ReflowProfile,
+        onProgress: (current: Int, total: Int) -> Unit
     ): ArticleEntity {
         val source = File(article.localSourcePath)
         if (!source.isFile) throw ImportFailure(ImportFailure.Reason.UNREADABLE)
@@ -163,8 +179,14 @@ class LibraryRepository(context: Context) {
                         stagingCover.delete()
                     }
                 }
+                // Paragraph anchors are regenerated, so re-target the saved position by PDF page
+                val pageAnchor = manifest.paragraphAnchors.firstOrNull { it.sourcePage >= article.currentPdfPage }
+                    ?: manifest.paragraphAnchors.lastOrNull()
                 val finalEntity = updatedEntity.copy(
-                    coverThumbPath = finalCover.takeIf { it.isFile }?.absolutePath
+                    coverThumbPath = finalCover.takeIf { it.isFile }?.absolutePath,
+                    currentChapterIndex = pageAnchor?.chapterIndex ?: updatedEntity.currentChapterIndex,
+                    currentAnchorId = pageAnchor?.anchorId ?: "",
+                    currentCharOffset = 0
                 )
                 dao.upsertArticle(finalEntity)
                 reanchorAnnotations(article.id, cacheDir, manifest)
@@ -336,6 +358,7 @@ class LibraryRepository(context: Context) {
     private fun mapFailure(t: Throwable): Throwable = when (t) {
         is CancellationException -> t
         is ImportFailure -> t
+        is ArticleRemovedException -> t
         is InvalidPasswordException -> ImportFailure(ImportFailure.Reason.ENCRYPTED, t)
         is SecurityException -> ImportFailure(ImportFailure.Reason.ACCESS_DENIED, t)
         is EpubLimitExceededException -> ImportFailure(ImportFailure.Reason.TOO_LARGE, t)
@@ -469,9 +492,30 @@ class LibraryRepository(context: Context) {
         dao.updateStatus(articleId, status)
     }
 
-    suspend fun deleteArticle(article: ArticleEntity) = withContext(Dispatchers.IO) {
-        dao.deleteArticle(article.id)
-        File(article.localSourcePath).parentFile?.deleteRecursively()
+    suspend fun deleteArticle(article: ArticleEntity) = deleteArticles(listOf(article))
+
+    suspend fun deleteArticles(articles: List<ArticleEntity>) {
+        if (articles.isEmpty()) return
+        for (article in articles.distinctBy { it.id }) {
+            // Waits for an in-flight reprocess of the same document so it cannot resurrect the row afterwards
+            lockFor(article.id).withLock {
+                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                    dao.deleteArticle(article.id)
+                    File(article.localSourcePath).parentFile?.deleteRecursively()
+                }
+            }
+        }
+    }
+
+    suspend fun resolveUriDisplayName(uri: Uri): String = withContext(Dispatchers.IO) {
+        resolveDisplayName(uri)
+    }
+
+    private companion object {
+        /** Process-wide: the reader, the library queue and deletions may use different repository instances. */
+        private val articleLocks = ConcurrentHashMap<String, Mutex>()
+
+        fun lockFor(articleId: String): Mutex = articleLocks.getOrPut(articleId) { Mutex() }
     }
 
     suspend fun addAnnotation(

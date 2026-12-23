@@ -97,6 +97,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -130,6 +132,7 @@ import io.github.gap19.demic.data.ReaderFontFamily
 import io.github.gap19.demic.data.ReaderPreferences
 import io.github.gap19.demic.data.ReadingFlowMode
 import io.github.gap19.demic.dictionary.AndroidDictionaryRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -163,6 +166,9 @@ private sealed class ManifestState {
 
 private const val ASSET_ORIGIN = "https://appassets.androidplatform.net"
 
+/** Documents whose automatic cache upgrade failed in this process; they keep their previous conversion. */
+private val failedConversionUpgrades: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -180,6 +186,7 @@ fun ReaderScreen(
     var manifestState by remember(article.id) { mutableStateOf<ManifestState>(ManifestState.Loading) }
     var manifestReloadKey by remember(article.id) { mutableIntStateOf(0) }
     var reprocessing by remember(article.id) { mutableStateOf(false) }
+    var conversionProgress by remember(article.id) { mutableStateOf<Float?>(null) }
     val manifest = (manifestState as? ManifestState.Ready)?.manifest
     // Long-lived callbacks (JavaScript bridge, volume key collector) must read the latest values,
     // not the ones captured during the first composition.
@@ -208,6 +215,8 @@ fun ReaderScreen(
     var activeDictionaryPeek by remember { mutableStateOf<Pair<PassageSelectionRequest, DictionaryLookupResult>?>(null) }
     var lastDictionaryPeek by remember { mutableStateOf<Pair<PassageSelectionRequest, DictionaryLookupResult>?>(null) }
     var peekLanguage by remember { mutableStateOf(DictionaryLanguage.PORTUGUESE) }
+    var peekDockAtTop by remember { mutableStateOf(false) }
+    var peekWindowRect by remember { mutableStateOf<Rect?>(null) }
     var activeDictionaryModal by remember { mutableStateOf<Pair<String, PassageSelectionRequest?>?>(null) }
 
     var visiblePdfPage by remember(article.id) { mutableIntStateOf(article.currentPdfPage) }
@@ -221,7 +230,7 @@ fun ReaderScreen(
     var localTotal by remember { mutableIntStateOf(0) }
     var pendingSearchFocus by remember { mutableStateOf<String?>(null) }
 
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewRef by remember { mutableStateOf<ReaderWebView?>(null) }
     var pageLoaded by remember { mutableStateOf(false) }
     var initialChapterDispatched by remember(article.id) { mutableStateOf(false) }
     var lastSavedSignature by remember(article.id) { mutableStateOf("") }
@@ -288,7 +297,10 @@ fun ReaderScreen(
         scope.launch {
             try {
                 manifestState = ManifestState.Loading
-                val refreshed = repository.reprocessArticle(article, targetProfile) { _, _ -> }
+                conversionProgress = 0f
+                val refreshed = repository.reprocessArticle(article, targetProfile) { cur, tot ->
+                    conversionProgress = if (tot > 0) cur.toFloat() / tot else 0f
+                }
                 searchIndex = null
                 initialChapterDispatched = false
                 val refreshedManifest = repository.loadManifest(refreshed)
@@ -303,6 +315,7 @@ fun ReaderScreen(
                 manifestState = ManifestState.Failed
             } finally {
                 reprocessing = false
+                conversionProgress = null
             }
         }
     }
@@ -310,7 +323,41 @@ fun ReaderScreen(
     LaunchedEffect(article.id, manifestReloadKey) {
         manifestState = ManifestState.Loading
         manifestState = try {
-            ManifestState.Ready(repository.loadManifest(article))
+            val loaded = repository.loadManifest(article)
+            val needsUpgrade = isPdf &&
+                loaded.version < DemicManifest.CURRENT_VERSION &&
+                article.id !in failedConversionUpgrades &&
+                File(article.localSourcePath).isFile
+            if (needsUpgrade) {
+                // Caches built by older converters (e.g. before the scaled-CTM font fix) are rebuilt once, in place
+                val savedPdfPage = visiblePdfPage
+                try {
+                    conversionProgress = 0f
+                    val refreshed = repository.reprocessArticle(article, ReflowProfile.fromKey(loaded.documentProfile)) { cur, tot ->
+                        conversionProgress = if (tot > 0) cur.toFloat() / tot else 0f
+                    }
+                    val upgraded = repository.loadManifest(refreshed)
+                    val targetAnchor = upgraded.paragraphAnchors.firstOrNull { it.sourcePage >= savedPdfPage }
+                    if (targetAnchor != null) {
+                        navigateToChapter(targetAnchor.chapterIndex, targetAnchor.anchorId, 0)
+                    } else {
+                        navigateToChapter(refreshed.currentChapterIndex, refreshed.currentAnchorId, refreshed.currentCharOffset)
+                    }
+                    ManifestState.Ready(upgraded)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    // Keep the previous (readable) conversion instead of blocking the document
+                    failedConversionUpgrades.add(article.id)
+                    ManifestState.Ready(loaded)
+                } finally {
+                    conversionProgress = null
+                }
+            } else {
+                ManifestState.Ready(loaded)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             ManifestState.Failed
         }
@@ -514,14 +561,25 @@ fun ReaderScreen(
             }
 
             @JavascriptInterface
-            fun onWordSelectedForDictionary(anchorId: String, pdfPage: Int, text: String, start: Int, end: Int) {
+            fun onWordSelectedForDictionary(
+                anchorId: String,
+                pdfPage: Int,
+                text: String,
+                start: Int,
+                end: Int,
+                topRatio: Float,
+                bottomRatio: Float
+            ) {
                 scope.launch {
                     if (!latestPreferences.instantDictionaryOnSelect) return@launch
                     peekLookupJob?.cancel()
                     val docLang = latestManifest?.language ?: article.language
+                    val centerRatio = (topRatio + bottomRatio) * 0.5f
+                    val shouldDockTop = bottomRatio > 0.52f || centerRatio > 0.48f
                     peekLookupJob = scope.launch {
                         val result = dictionaryRepo.lookup(text, docLang)
                         peekLanguage = result.primaryLanguage
+                        peekDockAtTop = shouldDockTop
                         chromeVisible = false
                         val pair = PassageSelectionRequest(anchorId, pdfPage, text, start, end) to result
                         lastDictionaryPeek = pair
@@ -659,11 +717,22 @@ fun ReaderScreen(
             PaperLightOverlay(warmthLevel = preferences.warmthLevel, paperGrainLevel = preferences.paperGrainLevel)
 
             when (manifestState) {
-                ManifestState.Loading -> CircularProgressIndicator(
-                    color = paperFg,
-                    strokeWidth = 1.5.dp,
-                    modifier = Modifier.align(Alignment.Center)
-                )
+                ManifestState.Loading -> Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator(color = paperFg, strokeWidth = 1.5.dp)
+                    conversionProgress?.let { frac ->
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = stringResource(R.string.reader_conversion_progress, (frac * 100f).roundToInt().coerceIn(0, 100)),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = paperMuted
+                        )
+                    }
+                }
                 ManifestState.Failed -> ReaderErrorPanel(
                     paperBg = paperBg,
                     paperFg = paperFg,
@@ -873,11 +942,19 @@ fun ReaderScreen(
                 !showOriginalPdf &&
                 activeZoomAsset == null
 
+            LaunchedEffect(showPeek, peekWindowRect, peekDockAtTop, webViewRef) {
+                if (!showPeek) peekWindowRect = null
+                webViewRef?.updateForbiddenOverlayRect(if (showPeek) peekWindowRect else null, peekDockAtTop)
+            }
+
             AnimatedVisibility(
                 visible = showPeek,
                 enter = fadeIn(),
                 exit = fadeOut(),
-                modifier = Modifier.align(Alignment.BottomCenter)
+                modifier = Modifier
+                    .align(if (peekDockAtTop) Alignment.TopCenter else Alignment.BottomCenter)
+                    // Keep the find-in-article bar usable when the card docks at the top
+                    .padding(top = if (peekDockAtTop && showSearchBar) 60.dp else 0.dp)
             ) {
                 val renderedPeek = peekState ?: lastDictionaryPeek ?: return@AnimatedVisibility
                 val (selReq, dictRes) = renderedPeek
@@ -891,6 +968,22 @@ fun ReaderScreen(
                     fgColor = paperFg,
                     mutedColor = paperMuted,
                     accentColor = paperAccent,
+                    dockAtTop = peekDockAtTop,
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        // The card keeps reporting layout while fading out; only an active card blocks the toolbar
+                        if (!showPeek) return@onGloballyPositioned
+                        val pos = coords.positionInWindow()
+                        val nextRect = Rect(
+                            pos.x.roundToInt(),
+                            pos.y.roundToInt(),
+                            (pos.x + coords.size.width).roundToInt(),
+                            (pos.y + coords.size.height).roundToInt()
+                        )
+                        if (nextRect != peekWindowRect) {
+                            peekWindowRect = nextRect
+                            webViewRef?.updateForbiddenOverlayRect(nextRect, peekDockAtTop)
+                        }
+                    },
                     onSelectLanguage = { chosen -> peekLanguage = chosen },
                     onExpand = {
                         peekLookupJob?.cancel()
@@ -1139,15 +1232,28 @@ private fun countOccurrences(text: String, query: String): Int {
  */
 private class ReaderWebView(context: Context) : WebView(context) {
     var selectionLabels: Triple<String, String, String?> = Triple("", "", null)
+    private var currentActionMode: ActionMode? = null
+    private var forbiddenWindowRect: Rect? = null
+    private var forbiddenDockedTop: Boolean = false
+    private val windowLocationBuf = IntArray(2)
+
+    fun updateForbiddenOverlayRect(windowRect: Rect?, dockedTop: Boolean) {
+        val copy = windowRect?.let { Rect(it) }
+        if (copy == forbiddenWindowRect && dockedTop == forbiddenDockedTop) return
+        forbiddenWindowRect = copy
+        forbiddenDockedTop = dockedTop
+        currentActionMode?.invalidateContentRect()
+    }
 
     override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? =
-        super.startActionMode(callback?.let { wrap(it) }, type)
+        super.startActionMode(callback?.let { wrap(it) }, type).also { currentActionMode = it }
 
     override fun startActionMode(callback: ActionMode.Callback?): ActionMode? =
-        super.startActionMode(callback?.let { wrap(it) })
+        super.startActionMode(callback?.let { wrap(it) }).also { currentActionMode = it }
 
     private fun wrap(delegate: ActionMode.Callback): ActionMode.Callback = object : ActionMode.Callback2() {
         override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+            currentActionMode = mode
             val created = delegate.onCreateActionMode(mode, menu)
             if (selectionLabels.first.isNotEmpty()) menu.add(Menu.NONE, ID_DEFINE, 0, selectionLabels.first)
             if (selectionLabels.second.isNotEmpty()) menu.add(Menu.NONE, ID_HIGHLIGHT, 1, selectionLabels.second)
@@ -1173,10 +1279,38 @@ private class ReaderWebView(context: Context) : WebView(context) {
             else -> delegate.onActionItemClicked(mode, item)
         }
 
-        override fun onDestroyActionMode(mode: ActionMode) = delegate.onDestroyActionMode(mode)
+        override fun onDestroyActionMode(mode: ActionMode) {
+            if (currentActionMode === mode) currentActionMode = null
+            delegate.onDestroyActionMode(mode)
+        }
 
         override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
             if (delegate is ActionMode.Callback2) delegate.onGetContentRect(mode, view, outRect) else super.onGetContentRect(mode, view, outRect)
+            val forbidden = forbiddenWindowRect ?: return
+            if (forbidden.isEmpty || view.height <= 0) return
+
+            view.getLocationInWindow(windowLocationBuf)
+            val localTop = forbidden.top - windowLocationBuf[1]
+            val localBottom = forbidden.bottom - windowLocationBuf[1]
+            val density = view.resources.displayMetrics.density
+            val toolbarClearancePx = (78f * density).roundToInt()
+            val padPx = (8f * density).roundToInt()
+
+            if (!forbiddenDockedTop) {
+                // Dictionary card is docked at the bottom: prevent FloatingToolbar from placing below outRect into the card
+                val safeMaxTop = (localTop - padPx).coerceAtLeast(0)
+                if (outRect.top > safeMaxTop) outRect.top = safeMaxTop
+                if (outRect.bottom + toolbarClearancePx > localTop) {
+                    outRect.bottom = maxOf(outRect.bottom, view.height)
+                }
+            } else {
+                // Dictionary card is docked at the top: prevent FloatingToolbar from placing above outRect into the card
+                val safeMinBottom = (localBottom + padPx).coerceAtMost(view.height)
+                if (outRect.bottom < safeMinBottom) outRect.bottom = safeMinBottom
+                if (outRect.top - toolbarClearancePx < localBottom) {
+                    outRect.top = minOf(outRect.top, 0)
+                }
+            }
         }
     }
 

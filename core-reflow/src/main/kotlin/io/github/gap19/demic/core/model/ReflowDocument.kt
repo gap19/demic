@@ -41,7 +41,11 @@ data class DemicManifest(
     val paragraphAnchors: List<ParagraphAnchor>,
     val coverImageFile: String? = null,
     val documentProfile: String = "article"
-)
+) {
+    companion object {
+        const val CURRENT_VERSION: Int = 2
+    }
+}
 
 @Serializable
 data class ChapterMeta(

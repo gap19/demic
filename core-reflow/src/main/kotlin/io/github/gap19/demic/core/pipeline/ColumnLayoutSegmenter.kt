@@ -92,7 +92,8 @@ class ColumnLayoutSegmenter {
             val orderedSingle = mergeSameRowSegments(
                 segments = rawSegments,
                 maxSpan = page.widthPt,
-                wideSingleColumn = profile == ResolvedDocumentProfile.DISSERTATION
+                wideSingleColumn = profile == ResolvedDocumentProfile.DISSERTATION,
+                mergePageNumberTails = true
             )
                 .sortedWith(compareBy<RawSegment> { it.baselineY }.thenBy { it.x0 })
                 .map { seg ->
@@ -117,6 +118,7 @@ class ColumnLayoutSegmenter {
 
         val ordered = mutableListOf<TextLineSegment>()
         var twoColLineCount = 0
+        var twoColFullLineCount = 0
 
         for ((isCrossingBand, bandRows) in bands) {
             val bandSegs = bandRows.flatMap { it.segments }
@@ -142,13 +144,17 @@ class ColumnLayoutSegmenter {
                     val mergedRight = mergeSameRowSegments(rightSegs, page.widthPt - gutter + 12f)
                         .sortedWith(compareBy<RawSegment> { it.baselineY }.thenBy { it.x0 })
 
+                    val leftSpan = (leftColRight - leftColLeft).coerceAtLeast(1f)
+                    val rightSpan = (rightColRight - rightColLeft).coerceAtLeast(1f)
                     for (seg in mergedLeft) {
                         ordered.add(seg.toLineSegment(page.pageIndex, 1, leftColLeft, leftColRight))
                         twoColLineCount++
+                        if (seg.x1 - seg.x0 >= leftSpan * PROSE_LINE_FILL) twoColFullLineCount++
                     }
                     for (seg in mergedRight) {
                         ordered.add(seg.toLineSegment(page.pageIndex, 2, rightColLeft, rightColRight))
                         twoColLineCount++
+                        if (seg.x1 - seg.x0 >= rightSpan * PROSE_LINE_FILL) twoColFullLineCount++
                     }
                 } else {
                     val merged = mergeSameRowSegments(bandSegs, page.widthPt)
@@ -160,7 +166,10 @@ class ColumnLayoutSegmenter {
             }
         }
 
-        val isTwoColPage = twoColLineCount >= 8 && twoColLineCount * 3 >= ordered.size
+        // Real two-column prose fills most of each column width; table pages split at a central cell gap do not.
+        val isTwoColPage = twoColLineCount >= 8 &&
+            twoColLineCount * 3 >= ordered.size &&
+            twoColFullLineCount * 100 >= twoColLineCount * 35
         return PageColumnLayout(
             pageIndex = page.pageIndex,
             widthPt = page.widthPt,
@@ -180,7 +189,7 @@ class ColumnLayoutSegmenter {
                 groups.add(mutableListOf(seg))
             } else {
                 val ref = last.first()
-                val tol = maxOf(2.8f, minOf(ref.medianFontSize, seg.medianFontSize) * 0.45f)
+                val tol = baselineRowTolerance(ref.medianFontSize, seg.medianFontSize)
                 if (abs(seg.baselineY - ref.baselineY) <= tol) {
                     last.add(seg)
                 } else {
@@ -308,7 +317,7 @@ class ColumnLayoutSegmenter {
             for (i in rows.lastIndex downTo maxOf(0, rows.lastIndex - 3)) {
                 val row = rows[i]
                 val ref = row.first()
-                val tol = maxOf(2.8f, minOf(ref.fontSizePt, g.fontSizePt) * 0.45f)
+                val tol = baselineRowTolerance(ref.fontSizePt, g.fontSizePt)
                 if (abs(g.baselineY - ref.baselineY) <= tol) {
                     row.add(g)
                     placed = true
@@ -319,6 +328,7 @@ class ColumnLayoutSegmenter {
                 rows.add(mutableListOf(g))
             }
         }
+        absorbSatelliteScriptRows(rows)
 
         val gapScale = if (profile == ResolvedDocumentProfile.DISSERTATION) 1.55f else 1.0f
         val segments = mutableListOf<RawSegment>()
@@ -350,10 +360,61 @@ class ColumnLayoutSegmenter {
         return segments
     }
 
+    /**
+     * Re-attaches superscript and subscript glyph rows (footnote markers, affiliation numbers,
+     * exponents, chemical indices) to the text row they belong to. Without this, a raised
+     * marker such as "result¹" becomes its own visual row and is reflowed as a stray line.
+     */
+    private fun absorbSatelliteScriptRows(rows: MutableList<MutableList<GlyphPosition>>) {
+        if (rows.size < 2) return
+        var idx = 0
+        while (idx < rows.size) {
+            val sat = rows[idx]
+            val nonBlank = sat.filter { it.unicode.isNotBlank() }
+            if (nonBlank.isEmpty() || nonBlank.size > 6) {
+                idx++
+                continue
+            }
+            val satFont = nonBlank.map { it.fontSizePt }.sorted()[nonBlank.size / 2]
+            val satBase = nonBlank.map { it.baselineY }.sorted()[nonBlank.size / 2]
+            val satX0 = nonBlank.minOf { it.x }
+            val satX1 = nonBlank.maxOf { it.xEnd }
+
+            var bestHost = -1
+            var bestDist = Float.MAX_VALUE
+            for (h in maxOf(0, idx - 2)..minOf(rows.lastIndex, idx + 2)) {
+                if (h == idx) continue
+                val host = rows[h].filter { it.unicode.isNotBlank() }
+                if (host.size < 3) continue
+                val hostFont = host.map { it.fontSizePt }.sorted()[host.size / 2]
+                if (satFont > hostFont * 0.88f) continue
+                val hostBase = host.map { it.baselineY }.sorted()[host.size / 2]
+                val shift = satBase - hostBase
+                val withinScript = (shift < 0f && -shift <= hostFont * 0.58f) || (shift >= 0f && shift <= hostFont * 0.38f)
+                if (!withinScript) continue
+                val hostX0 = host.minOf { it.x }
+                val hostX1 = host.maxOf { it.xEnd }
+                if (satX1 < hostX0 - hostFont * 0.6f || satX0 > hostX1 + hostFont * 1.2f) continue
+                val dist = abs(shift)
+                if (dist < bestDist) {
+                    bestDist = dist
+                    bestHost = h
+                }
+            }
+            if (bestHost >= 0) {
+                rows[bestHost].addAll(sat)
+                rows.removeAt(idx)
+            } else {
+                idx++
+            }
+        }
+    }
+
     private fun mergeSameRowSegments(
         segments: List<RawSegment>,
         maxSpan: Float,
-        wideSingleColumn: Boolean = false
+        wideSingleColumn: Boolean = false,
+        mergePageNumberTails: Boolean = false
     ): List<RawSegment> {
         if (segments.size <= 1) return segments
         val sorted = segments.sortedWith(compareBy<RawSegment> { it.baselineY }.thenBy { it.x0 })
@@ -361,7 +422,7 @@ class ColumnLayoutSegmenter {
         for (seg in sorted) {
             val prev = out.lastOrNull()
             val sameRow = prev != null &&
-                abs(seg.baselineY - prev.baselineY) <= maxOf(2.8f, minOf(prev.medianFontSize, seg.medianFontSize) * 0.45f) &&
+                abs(seg.baselineY - prev.baselineY) <= baselineRowTolerance(prev.medianFontSize, seg.medianFontSize) &&
                 seg.x0 >= prev.x1 - 2f &&
                 (seg.x1 - prev.x0) <= maxSpan
             val maxGap = if (prev != null && wideSingleColumn) {
@@ -369,7 +430,12 @@ class ColumnLayoutSegmenter {
                 val rightIsPageNum = PAGE_TAIL_REGEX.matches(seg.text.trim())
                 if (rightIsPageNum) maxSpan else maxOf(64f, prev.medianFontSize * 5.2f)
             } else if (prev != null) {
-                maxOf(24f, prev.medianFontSize * 3.0f)
+                // Right-aligned ToC page numbers on single-column pages stay attached to their entry
+                val rightIsTocPageNum = mergePageNumberTails &&
+                    PAGE_TAIL_REGEX.matches(seg.text.trim()) &&
+                    prev.text.trim().length >= 4 &&
+                    prev.text.trim().any { it.isLetter() }
+                if (rightIsTocPageNum) maxSpan else maxOf(24f, prev.medianFontSize * 3.0f)
             } else {
                 0f
             }
@@ -447,5 +513,16 @@ class ColumnLayoutSegmenter {
 
     companion object {
         private val PAGE_TAIL_REGEX = Regex("^(?:\\d{1,4}|[ivxlcdmIVXLCDM]{1,7})$")
+        private const val PROSE_LINE_FILL = 0.70f
+
+        /**
+         * Baseline tolerance for grouping glyphs into one visual row. Probes report font sizes in
+         * rendered page points, so the classic 45% of the smaller size is safe; the clamp guards
+         * against pathological sizes from broken fonts swallowing neighbouring lines.
+         */
+        private fun baselineRowTolerance(fontA: Float, fontB: Float): Float {
+            val refFont = minOf(fontA, fontB).coerceIn(5f, 24f)
+            return maxOf(2.8f, refFont * 0.45f)
+        }
     }
 }
